@@ -6048,7 +6048,7 @@ internal fun DesktopTopBar(
                             modifier = Modifier.size(19.dp),
                         )
                     }
-                    DesktopPipLauncher(onOpenPip, enabled = song != null)
+                    // PIP hidden in this fork: DesktopPipLauncher(onOpenPip, enabled = song != null)
                     DesktopToolbarButton(onClick = onOpenQueue, size = 32.dp) {
                         Icon(
                             painterResource(Res.drawable.player_transport_up_next),

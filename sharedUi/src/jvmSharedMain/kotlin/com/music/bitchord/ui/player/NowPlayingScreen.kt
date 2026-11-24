@@ -2296,7 +2296,8 @@ fun NowPlayingScreen(
                                 onScrubFinished = onScrubFinished,
                             ) {}
                             if (!hideVolumeBar) {
-                                VolumeRow(
+                                Spacer(Modifier.height(2.dp))
+                                CompactVolumeRow(
                                     value = { volume.level.value },
                                     onValueChange = onVolumeChange,
                                     onValueChangeFinished = onVolumeChangeFinished,

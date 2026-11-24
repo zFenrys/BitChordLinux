@@ -341,7 +341,7 @@ private fun DesktopMiniPlayerTools(
         // Extra desktop tools stay in fixed slots outside the hover-volume swap.
         // Preserve the original launchers, including the output picker's real anchor.
         if (!actions.secondaryInMenu) {
-            DesktopPipLauncher(actions.onOpenPip, enabled = song != null)
+            // PIP hidden in this fork: DesktopPipLauncher(actions.onOpenPip, enabled = song != null)
             DesktopToolbarButton(onClick = actions.onOpenDetails, size = 32.dp) {
                 Icon(Icons.Rounded.Info, "Now playing details",
                     tint = if (actions.sidePanel == DesktopSidePanel.DETAILS) DesktopAccent else DesktopSecondary,

@@ -2049,3 +2049,37 @@ private fun sliderInk(): SliderInk? {
     val ink = if (LocalChromeSoftened.current) Color(0xFFA8A8A8) else Color(0xFFB0B0B0)
     return SliderInk(ink, ink.copy(alpha = 0.60f), ink.copy(alpha = 0.75f))
 }
+
+
+/** Volume for the landscape dock: one speaker glyph and a thin bar, as wide as the scrubber above it. */
+@Composable
+internal fun CompactVolumeRow(
+    value: () -> Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+) {
+    val ink = sliderInk()
+    Row(
+        modifier = Modifier.fillMaxWidth().height(VOLUME_ROW_HEIGHT),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.AutoMirrored.Rounded.VolumeUp,
+            contentDescription = null,
+            tint = playerSecondaryColor(0.55f),
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        ThinSlider(
+            value = value(),
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
+            idleHeight = 4.dp,
+            activeHeight = 8.dp,
+            modifier = Modifier.weight(1f),
+            vibrant = ink != null,
+            activeColor = ink?.active ?: Color.White.copy(alpha = 0.92f),
+            inactiveColor = ink?.inactive ?: Color.White.copy(alpha = 0.26f),
+        )
+    }
+}
