@@ -1,11 +1,11 @@
 package com.music.bitchord.ui.player
 
-<<<<<<< ours
-=======
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.union
->>>>>>> theirs
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.fillMaxHeight
 import com.music.bitchord.ui.components.ExplicitBadge
 
 import com.music.bitchord.sharedui.resources.*
@@ -155,19 +155,7 @@ internal fun LandscapePlayerLayout(
             val compact = maxHeight < LANDSCAPE_COMPACT_HEIGHT
             val gutter = if (compact) LANDSCAPE_GUTTER_COMPACT else PLAYER_GUTTER
             val reduceMotion by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
-            LandscapePlayerColumns(
-                pane = pane,
-                trackKey = trackKey,
-                compact = compact,
-                gutter = gutter,
-                reduceMotion = reduceMotion,
-                artwork = artwork,
-                actions = actions,
-                header = { active -> header(compact, active) },
-                mainPane = { mainPane(compact) },
-                lyricsPane = lyricsPane,
-                queuePane = queuePane,
-                boundLyricsToArtwork = PlayerPlatform.host.musicVideoFullscreen != null,
+            Row(
                 modifier = Modifier
                     .widthIn(max = LANDSCAPE_PLAYER_MAX_WIDTH)
                     .fillMaxSize()
@@ -175,9 +163,6 @@ internal fun LandscapePlayerLayout(
                         top = LANDSCAPE_HANDLE_STRIP,
                         bottom = if (compact) 8.dp else 20.dp,
                     ),
-<<<<<<< ours
-            )
-=======
             ) {
                 Column(
                     modifier = Modifier
@@ -266,7 +251,6 @@ internal fun LandscapePlayerLayout(
                     }
                 }
             }
->>>>>>> theirs
 
             // The sheet closes from a downward drag anywhere nothing else
             // claims, as it does in portrait; this is only the promise.
@@ -667,3 +651,7 @@ internal fun LandscapeLyricsPane(
         },
     )
 }
+
+private const val LANDSCAPE_PANE_FADE_IN_MS = 220
+private const val LANDSCAPE_PANE_FADE_IN_DELAY_MS = 90
+private const val LANDSCAPE_PANE_FADE_OUT_MS = 140
