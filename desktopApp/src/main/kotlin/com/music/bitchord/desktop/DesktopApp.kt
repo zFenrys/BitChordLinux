@@ -216,6 +216,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import com.music.bitchord.ui.components.trackArtSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.alpha
 import androidx.compose.runtime.rememberUpdatedState
@@ -6437,9 +6439,9 @@ private fun DesktopBottomChrome(
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 20.dp),
+            .padding(0.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         if (showPlayer) {
             DesktopMiniPlayer(
@@ -6705,15 +6707,22 @@ internal fun DesktopFrame(
                                 // Only the legacy top player uses compact chrome at narrow widths.
                                 topBar(narrow)
                                 Row(
-                                    Modifier.fillMaxWidth().height(40.dp).padding(start = 8.dp),
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .zIndex(1f)
+                                        .layout { measurable, constraints ->
+                                            val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                                            layout(placeable.width, 0) { placeable.place(0, 0) }
+                                        }
+                                        .offset(x = (-4).dp, y = (-4).dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    IconButton(onClick = onBack, enabled = canGoBack, modifier = Modifier.size(32.dp)) {
+                                    IconButton(onClick = onBack, enabled = canGoBack, modifier = Modifier.size(26.dp)) {
                                         Icon(
                                             Icons.AutoMirrored.Rounded.ArrowBack,
                                             DesktopStrings["back", "Back"],
-                                            tint = if (canGoBack) DesktopForeground else DesktopSecondary.copy(alpha = 0.40f),
-                                            modifier = Modifier.size(20.dp),
+                                            tint = if (canGoBack) DesktopForeground.copy(alpha = 0.7f) else DesktopSecondary.copy(alpha = 0.25f),
+                                            modifier = Modifier.size(16.dp),
                                         )
                                     }
                                 }

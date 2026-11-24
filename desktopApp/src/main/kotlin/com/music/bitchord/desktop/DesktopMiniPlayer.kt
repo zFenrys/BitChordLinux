@@ -60,7 +60,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -138,25 +140,20 @@ internal fun DesktopMiniPlayer(
     onToggleLike: (() -> Unit)? = null,
     songMenu: (@Composable (DesktopMiniPlayerMenuActions) -> Unit)? = null,
 ) {
-    val shape = RoundedCornerShape(percent = 50)
+    val shape = RectangleShape
     val dockInteraction = remember { MutableInteractionSource() }
     val dockHovered by dockInteraction.collectIsHoveredAsState()
     val foreground = DesktopForeground
     val dockSurface = if (DesktopAppearanceSettings.blurEnabled(DesktopBlurArea.FLOATING_PLAYER)) {
-        Modifier.desktopBarGlass(shape, DesktopBlurArea.FLOATING_PLAYER)
+        Modifier.desktopBarGlass(shape, DesktopBlurArea.FLOATING_PLAYER).graphicsLayer { alpha = 0.88f }
     } else {
         Modifier
-            .background(DesktopTheme.palette.floatingPlayerSurface, shape)
+            .background(DesktopTheme.palette.floatingPlayerSurface.copy(alpha = 0.72f), shape)
             .border(0.5.dp, DesktopBarEdge, shape)
     }
     Surface(
         modifier = Modifier
-            .widthIn(max = 760.dp)
             .fillMaxWidth()
-            // The shadow precedes clipping so it remains outside the capsule.
-            .shadow(16.dp, shape, clip = false,
-                ambientColor = Color.Black.copy(alpha = 0.22f),
-                spotColor = Color.Black.copy(alpha = 0.30f))
             .clip(shape)
             .then(dockSurface)
             .background(Brush.verticalGradient(listOf(
@@ -170,18 +167,19 @@ internal fun DesktopMiniPlayer(
         color = Color.Transparent,
         tonalElevation = 0.dp,
     ) {
-        BoxWithConstraints(Modifier.fillMaxWidth().height(58.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().height(52.dp)) {
             val compact = maxWidth < 640.dp
             val panelsInMenu = maxWidth < 440.dp
             val secondaryInMenu = maxWidth < 450.dp
             val showArtwork = maxWidth >= 380.dp && (song?.isVideo != true || maxWidth >= 480.dp)
             val transportSize = if (compact) 28.dp else 34.dp
+            val showVolumeSlider = maxWidth >= 720.dp
             val toolSize = if (compact) 28.dp else 32.dp
             val menuActions = DesktopMiniPlayerMenuActions(
                 enabled = song != null,
-                transportInMenu = compact,
-                panelsInMenu = panelsInMenu,
-                secondaryInMenu = secondaryInMenu,
+                transportInMenu = true,
+                panelsInMenu = maxWidth < 560.dp,
+                secondaryInMenu = true,
                 shuffle = shuffle,
                 repeatMode = repeatMode,
                 sidePanel = sidePanel,
@@ -193,55 +191,45 @@ internal fun DesktopMiniPlayer(
                 onOpenDetails = onOpenDetails,
             )
             Row(
-                Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (song == null) {
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    DesktopMiniPlayerTrack(song, progress, showArtwork, dockHovered, onExpand, Modifier.weight(1f))
+                }
                 Row(
+                    Modifier.padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (!compact) DesktopToolbarButton(onClick = { onShuffleChange(!shuffle) }, size = transportSize) {
-                        Icon(painterResource(Res.drawable.player_transport_shuffle), "Shuffle",
-                            tint = if (shuffle) DesktopAccent else DesktopSecondary, modifier = Modifier.size(30.dp))
-                    }
-                    DesktopToolbarButton(onClick = onPrevious, enabled = previousEnabled, size = transportSize) {
+                    DesktopToolbarButton(onClick = onPrevious, enabled = previousEnabled, size = 36.dp) {
                         Icon(painterResource(Res.drawable.player_transport_previous), "Previous",
                             tint = if (previousEnabled) foreground else DesktopSecondary.copy(alpha = 0.4f),
                             modifier = Modifier.size(28.dp))
                     }
-                    DesktopToolbarButton(onClick = onPlayPause, enabled = song != null, size = transportSize) {
+                    DesktopToolbarButton(onClick = onPlayPause, enabled = song != null, size = 36.dp) {
                         if (isLoading) {
-                            CircularProgressIndicator(Modifier.size(18.dp), color = foreground, strokeWidth = 2.dp)
+                            CircularProgressIndicator(Modifier.size(20.dp), color = foreground, strokeWidth = 2.dp)
                         } else {
                             Icon(painterResource(if (isPlaying) Res.drawable.player_transport_pause else Res.drawable.player_transport_play),
-                                if (isPlaying) "Pause" else "Play", tint = foreground, modifier = Modifier.size(32.dp))
+                                if (isPlaying) "Pause" else "Play", tint = foreground, modifier = Modifier.size(28.dp))
                         }
                     }
-                    DesktopToolbarButton(onClick = onNext, enabled = song != null, size = transportSize) {
+                    DesktopToolbarButton(onClick = onNext, enabled = song != null, size = 36.dp) {
                         Icon(painterResource(Res.drawable.player_transport_next), "Next", tint = foreground, modifier = Modifier.size(28.dp))
                     }
-                    if (!compact) DesktopToolbarButton(onClick = { onRepeatModeChange(repeatMode.next()) }, size = transportSize) {
-                        Icon(painterResource(if (repeatMode == DesktopRepeatMode.ONE) Res.drawable.player_transport_repeat_one
-                            else Res.drawable.player_transport_repeat), "Repeat ${repeatMode.label()}",
-                            tint = if (repeatMode == DesktopRepeatMode.OFF) DesktopSecondary else DesktopAccent,
-                            modifier = Modifier.size(32.dp))
-                    }
                 }
-                Spacer(Modifier.width(if (compact) 8.dp else 14.dp))
-                if (song == null) {
-                    Spacer(Modifier.weight(1f))
-                } else {
-                    DesktopMiniPlayerTrack(song, progress, showArtwork, dockHovered, onExpand,
-                        Modifier.weight(1f))
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    DesktopMiniPlayerRight(
+                        song = song, liked = liked, onToggleLike = onToggleLike, songMenu = songMenu,
+                        actions = menuActions, volume = volume, onVolumeChange = onVolumeChange,
+                        showVolumeSlider = showVolumeSlider, onOpenAudioOutput = onOpenAudioOutput,
+                    )
                 }
-                Spacer(Modifier.width(8.dp))
-                DesktopMiniPlayerTools(
-                    song = song, liked = liked, onToggleLike = onToggleLike, songMenu = songMenu,
-                    actions = menuActions, buttonSize = toolSize, volume = volume,
-                    onVolumeChange = onVolumeChange,
-                    onOpenAudioOutput = onOpenAudioOutput,
-                )
             }
+            Box(Modifier.align(Alignment.TopStart).fillMaxWidth().height(1.dp).background(DesktopBarEdge))
             if (song == null) {
                 // Keep the empty-state brand geometrically centered, independent of tool widths.
                 Image(painterResource(Res.drawable.bitchord_no_music), "BitChord",
@@ -270,15 +258,10 @@ private fun DesktopMiniPlayerTrack(
             .testTag("mini-player-track"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(Modifier.fillMaxWidth().height(38.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(34.dp), verticalAlignment = Alignment.CenterVertically) {
             if (showArtwork) {
-                Box(Modifier.trackArtSize(38.dp, song.isVideo).clip(RoundedCornerShape(6.dp)).testTag("mini-player-artwork")) {
+                Box(Modifier.trackArtSize(34.dp, song.isVideo).clip(RoundedCornerShape(6.dp)).testTag("mini-player-artwork")) {
                     DesktopAutoMixArtwork(song, ROW_ART_PX, Modifier.fillMaxSize())
-                    if (dockHovered || focused) {
-                        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.OpenInFull, null, tint = Color.White, modifier = Modifier.size(17.dp))
-                        }
-                    }
                 }
                 Spacer(Modifier.width(9.dp))
             }
@@ -448,6 +431,63 @@ private fun DesktopMiniPlayerFallbackMenu(hasSong: Boolean, actions: DesktopMini
         }
         if (open) DesktopMenuSurface(onDismiss = { open = false }) {
             DesktopMiniPlayerMenuItems(actions, onDismiss = { open = false })
+        }
+    }
+}
+
+
+/** Right zone of the attached bar: volume always visible, then output, like, panels and the overflow menu. */
+@Composable
+private fun DesktopMiniPlayerRight(
+    song: Song?,
+    liked: Boolean,
+    onToggleLike: (() -> Unit)?,
+    songMenu: (@Composable (DesktopMiniPlayerMenuActions) -> Unit)?,
+    actions: DesktopMiniPlayerMenuActions,
+    volume: Float,
+    onVolumeChange: (Float) -> Unit,
+    showVolumeSlider: Boolean,
+    onOpenAudioOutput: (Rect) -> Unit,
+) {
+    val foreground = DesktopForeground
+    Row(Modifier.testTag("mini-player-actions"), verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (volume <= 0f) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+            "Volume", tint = foreground.copy(alpha = 0.75f), modifier = Modifier.size(20.dp))
+        if (showVolumeSlider) {
+            Spacer(Modifier.width(8.dp))
+            DesktopThinSlider(
+                value = volume,
+                onValueChange = onVolumeChange,
+                onValueChangeFinished = {},
+                idleHeight = 4.dp,
+                activeHeight = 7.dp,
+                modifier = Modifier.width(96.dp).testTag("mini-player-volume"),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        DesktopAudioOutputButton(onOpenAudioOutput)
+        if (song != null && onToggleLike != null) {
+            DesktopToolbarButton(onClick = onToggleLike, size = 32.dp) {
+                Icon(if (liked) BitChordIcons.StarFilled else BitChordIcons.Star,
+                    if (liked) DesktopStrings["remove_from_liked", "Remove from Liked Music"] else DesktopStrings["like", "Like"],
+                    tint = if (liked) DesktopAccent else foreground.copy(alpha = 0.82f), modifier = Modifier.size(19.dp))
+            }
+        }
+        if (!actions.panelsInMenu) {
+            DesktopToolbarButton(onClick = actions.onOpenLyrics, size = 32.dp) {
+                Icon(painterResource(Res.drawable.player_transport_lyrics), "Lyrics",
+                    tint = if (actions.sidePanel == DesktopSidePanel.LYRICS) DesktopAccent else foreground.copy(alpha = 0.82f),
+                    modifier = Modifier.size(19.dp))
+            }
+            DesktopToolbarButton(onClick = actions.onOpenQueue, size = 32.dp) {
+                Icon(painterResource(Res.drawable.player_transport_up_next), "Queue",
+                    tint = if (actions.sidePanel == DesktopSidePanel.QUEUE) DesktopAccent else foreground.copy(alpha = 0.82f),
+                    modifier = Modifier.size(20.dp))
+            }
+        }
+        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+            if (song != null && songMenu != null) songMenu(actions)
+            else if (actions.hasOverflow) DesktopMiniPlayerFallbackMenu(song != null, actions, 32.dp)
         }
     }
 }
