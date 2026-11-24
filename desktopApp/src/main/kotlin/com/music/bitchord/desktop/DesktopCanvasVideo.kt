@@ -7,36 +7,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toComposeImageBitmap
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import com.music.bitchord.data.canvas.CanvasArtwork
 import com.music.bitchord.data.canvas.CanvasSource
 import com.music.bitchord.ui.player.CanvasContentMode
 import com.music.bitchord.ui.player.CanvasVideoSpec
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
-import org.jetbrains.skia.ColorAlphaType
-import org.jetbrains.skia.Image
-import org.jetbrains.skia.ImageInfo
 import kotlin.math.roundToInt
+import org.jetbrains.skia.Rect
 
 /**
  * The desktop's decoder behind the shared player's Canvas clip.
@@ -48,84 +39,52 @@ import kotlin.math.roundToInt
  * known, frames for the backdrop to re-tint off, the portrait fit, the bottom
  * dissolve, and a pause that keeps the last frame on screen.
  */
+internal data class AutoMixCanvasFrame(val generation: Long, val image: androidx.compose.ui.graphics.ImageBitmap)
+
 @Composable
 internal fun DesktopCanvasVideo(spec: CanvasVideoSpec, modifier: Modifier) {
     val canvas = spec.canvas
-    var frame by remember(canvas) { mutableStateOf<ImageBitmap?>(null) }
-    val rendered = frame != null
-    val running by rememberUpdatedState(spec.isPlaying && !spec.pausedForTransition)
+    val source = MotionVideoSource(canvas.url, canvas.fallbackUrl, DesktopCanvasDecoder.MAX_EDGE,
+        MotionVideoSource.Clock.NowPlaying, spec.playbackIdentity ?: canvas.title)
+    val presentation = rememberMotionPresentation(source, spec.isPlaying && !spec.pausedForTransition)
+    val aspect by remember(presentation) { derivedStateOf { presentation.latest?.size?.let { it.width / it.height } } }
+    val rendered = aspect != null
+    val submitted = remember(presentation) { mutableStateOf(false) }
     val reportAspect by rememberUpdatedState(spec.onAspectRatioChanged)
     val reportRendered by rememberUpdatedState(spec.onRenderedChanged)
     val reportFrame by rememberUpdatedState(spec.onFrameCaptured)
     val reportCover by rememberUpdatedState(spec.onCoverChanged)
     val presentationAlpha by rememberUpdatedState(spec.presentationAlpha)
 
-    LaunchedEffect(canvas) {
-        // Round and round for as long as the clip is mounted: a canvas is a few
-        // seconds long, and the decoder cannot be relied on to rewind an HLS
-        // manifest itself, so each pass reopens it.
-        while (isActive) {
-            val decoder = DesktopCanvasDecoder()
-            val opened = withContext(Dispatchers.IO) {
-                var last: Result<Unit> = Result.failure(IllegalStateException("the clip could not be fetched"))
-                for (candidate in listOfNotNull(canvas.url, canvas.fallbackUrl)) {
-                    val source = if (isManifest(candidate)) {
-                        candidate
-                    } else {
-                        DesktopCanvasCache.fileFor(candidate)?.toAbsolutePath()?.toString() ?: continue
-                    }
-                    last = decoder.open(source)
-                    if (last.isSuccess) break
-                }
-                last
-            }
-            if (opened.isFailure) {
-                DesktopTrackLog.log("canvas: ${opened.exceptionOrNull()?.message}")
-                withContext(Dispatchers.IO) { decoder.close() }
-                return@LaunchedEffect
-            }
-            reportAspect(decoder.width.toFloat() / decoder.height.coerceAtLeast(1))
-            var shown = 0
-            try {
-                val pixels = ByteArray(decoder.width * decoder.height * 4)
-                val info = ImageInfo.makeN32(decoder.width, decoder.height, ColorAlphaType.OPAQUE)
-                while (isActive) {
-                    // Paused with the track, or for the length of the sleeve's
-                    // collapse: the last frame stays up, nothing is decoded.
-                    snapshotFlow { running }.first { it }
-                    val started = System.currentTimeMillis()
-                    val decoded = withContext(Dispatchers.IO) { decoder.nextFrame(pixels) }
-                    if (!decoded) break
-                    shown++
-                    // Handed to Skia rather than copied, so the next frame
-                    // cannot be decoded into the same array.
-                    frame = Image.makeRaster(info, pixels.copyOf(), decoder.width * 4).toComposeImageBitmap()
-                    val spent = System.currentTimeMillis() - started
-                    delay((decoder.frameIntervalMillis - spent).coerceAtLeast(0L))
-                }
-            } finally {
-                withContext(NonCancellable + Dispatchers.IO) { decoder.close() }
-            }
-            // A pass that drew nothing would spin: reopening cannot fix a clip
-            // with no frames in it.
-            if (shown == 0) {
-                DesktopTrackLog.log("canvas: the clip decoded no frames; not looping it")
-                return@LaunchedEffect
-            }
+    LaunchedEffect(aspect) { aspect?.let(reportAspect) }
+
+    val displayingFrame = rendered && submitted.value
+    LaunchedEffect(displayingFrame) { reportRendered(displayingFrame) }
+
+    val mix = rememberDesktopAutoMixPair(mini = false)
+    LaunchedEffect(presentation, displayingFrame, mix?.generation, spec.pausedForTransition) {
+        val active = mix ?: return@LaunchedEffect
+        if (!displayingFrame || spec.pausedForTransition || active.outgoing.id != spec.playbackIdentity) {
+            return@LaunchedEffect
+        }
+        // Take one bounded snapshot from the existing decoder before the player changes clips.
+        val image = presentation.sample(384) ?: return@LaunchedEffect
+        if (DesktopPlayerHost.autoMixVisual.value?.pair?.generation == active.generation) {
+            DesktopPlayerHost.autoMixCanvasFrame.value = AutoMixCanvasFrame(active.generation, image)
         }
     }
 
-    LaunchedEffect(rendered) { reportRendered(rendered) }
-
-    // One frame once there is one, and then — for a caller re-tinting off the
-    // clip — another every so often.
-    LaunchedEffect(rendered, spec.refreshFrameEveryMs) {
-        if (!rendered) return@LaunchedEffect
-        frame?.let(reportFrame)
+    // Sample once for each requested backdrop update. A paused or stalled clip
+    // keeps its image and should not allocate a new snapshot of the same frame.
+    LaunchedEffect(presentation, displayingFrame, spec.refreshFrameEveryMs, spec.frameCapturePx) {
+        if (!displayingFrame || spec.frameCapturePx <= 0) return@LaunchedEffect
+        var sampled = presentation.latest?.sequence
+        presentation.sample(spec.frameCapturePx)?.let(reportFrame)
         val interval = spec.refreshFrameEveryMs ?: return@LaunchedEffect
         while (isActive) {
             delay(interval)
-            frame?.let(reportFrame)
+            sampled = snapshotFlow { presentation.latest?.sequence }.first { it != null && it != sampled }
+            presentation.sample(spec.frameCapturePx)?.let(reportFrame)
         }
     }
 
@@ -144,6 +103,8 @@ internal fun DesktopCanvasVideo(spec: CanvasVideoSpec, modifier: Modifier) {
         }
     }
 
+    // Removing the draw node also releases its offscreen layer when the last frame is gone.
+    if (!rendered) return
     val bottomFade = spec.bottomFade
     val bottomFadeEndPx = spec.bottomFadeEndPx
     Canvas(
@@ -153,8 +114,7 @@ internal fun DesktopCanvasVideo(spec: CanvasVideoSpec, modifier: Modifier) {
             if (bottomFade > 0.001f) compositingStrategy = CompositingStrategy.Offscreen
         },
     ) {
-        val image = frame ?: return@Canvas
-        val clipAspect = image.width.toFloat() / image.height
+        val clipAspect = presentation.latest?.size?.let { it.width / it.height } ?: return@Canvas
         val viewAspect = size.width / size.height
         val fit = spec.contentMode == CanvasContentMode.FIT_PORTRAIT && clipAspect < 1f
         val (drawWidth, drawHeight) = when {
@@ -165,13 +125,13 @@ internal fun DesktopCanvasVideo(spec: CanvasVideoSpec, modifier: Modifier) {
         }
         val left = (size.width - drawWidth) / 2f
         val top = if (fit && spec.alignPortraitTop) 0f else (size.height - drawHeight) / 2f
-        drawImage(
-            image = image,
-            srcOffset = IntOffset.Zero,
-            srcSize = IntSize(image.width, image.height),
-            dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
-            dstSize = IntSize(drawWidth.roundToInt(), drawHeight.roundToInt()),
-        )
+        presentation.withFrame { image ->
+            val drawn = with(image) {
+                drawFrame(Rect.makeXYWH(left.roundToInt().toFloat(), top.roundToInt().toFloat(),
+                    drawWidth.roundToInt().toFloat(), drawHeight.roundToInt().toFloat()))
+            }
+            if (drawn && !submitted.value) submitted.value = true
+        }
         if (bottomFade > 0.001f) {
             val endY = bottomFadeEndPx?.coerceIn(0f, size.height) ?: size.height
             drawRect(

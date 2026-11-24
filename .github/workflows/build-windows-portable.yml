@@ -62,27 +62,47 @@ jobs:
           if ($version -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') { throw 'Invalid build label' }
           "version=$version" >> $env:GITHUB_OUTPUT
 
-      - name: WiX for installer audit
-        if: ${{ inputs.installers }}
+      # Compose Desktop honors WIX_PATH and skips the unreliable downloadWix
+      # GitHub Releases request. windows-latest ships WiX Toolset 3.14.
+      - name: Use preinstalled WiX Toolset 3
         shell: pwsh
         run: |
-          Invoke-WebRequest https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip -OutFile "$env:RUNNER_TEMP/wix.zip"
-          Expand-Archive "$env:RUNNER_TEMP/wix.zip" -DestinationPath "$env:RUNNER_TEMP/wix"
-          "$env:RUNNER_TEMP/wix" >> $env:GITHUB_PATH
+          $wixBin = $null
+          $fromPath = Get-Command candle.exe -ErrorAction SilentlyContinue
+          if ($fromPath) {
+            $candidate = Split-Path -Parent $fromPath.Source
+            if (Test-Path (Join-Path $candidate 'light.exe')) { $wixBin = $candidate }
+          }
+          if (-not $wixBin) {
+            $roots = @(${env:ProgramFiles(x86)}, $env:ProgramFiles) | Where-Object { $_ -and (Test-Path $_) }
+            $candidates = @(
+              foreach ($root in $roots) {
+                Get-ChildItem -Path $root -Directory -Filter 'WiX Toolset v3*' -ErrorAction SilentlyContinue |
+                  ForEach-Object { Join-Path $_.FullName 'bin' }
+              }
+            )
+            $wixBin = $candidates | Where-Object {
+              (Test-Path (Join-Path $_ 'candle.exe')) -and (Test-Path (Join-Path $_ 'light.exe'))
+            } | Select-Object -First 1
+          }
+          if (-not $wixBin) { throw 'WiX 3.x not found on Windows runner; cannot build MSI without it' }
+          "WIX_PATH=$wixBin" >> $env:GITHUB_ENV
+          "$wixBin" >> $env:GITHUB_PATH
+          Write-Host "WiX Toolset: $wixBin"
 
       - name: Updater unit tests
         if: ${{ inputs.installers }}
         shell: pwsh
         env:
           BUILD_VERSION: ${{ steps.meta.outputs.version }}
-        run: .\gradlew.bat :shared:jvmTest :sharedUi:jvmTest :desktopApp:test "-Pbitchord.version=$env:BUILD_VERSION"
+        run: .\gradlew.bat :shared:jvmTest :desktopRuntime:test :desktopUi:jvmTest :desktopApp:test "-Pbitchord.version=$env:BUILD_VERSION"
 
       - name: Build portable application only
         shell: pwsh
         run: |
           .\gradlew.bat :desktopApp:createDistributable "-Pbitchord.version=${{ steps.meta.outputs.version }}" --build-cache
 
-      - name: Verify Automix native runtime and packaged models
+      - name: Verify Automix native runtime and on-demand model packaging
         shell: pwsh
         run: ./desktopApp/packaging/tests/windows-automix-check.ps1
 
@@ -113,18 +133,25 @@ jobs:
           if (-not (Test-Path $zipPath)) { throw "Portable ZIP not created" }
           Get-Item $zipPath | Select-Object Name, Length
 
+      - name: Exercise real portable ZIP in-place update helper
+        shell: pwsh
+        run: |
+          $artifact = @(Get-ChildItem dist/BitChord-*-windows-x64-portable.zip | Select-Object -First 1)
+          if ($artifact.Count -ne 1) { throw 'Portable ZIP artifact was not produced' }
+          ./desktopApp/packaging/tests/windows-portable-inplace-checks.ps1 -RealArchive $artifact[0].FullName
+
       - name: Build EXE and MSI for updater audit
         if: ${{ inputs.installers }}
         shell: pwsh
         env:
           BUILD_VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          .\gradlew.bat :desktopApp:packageExe :desktopApp:packageMsi "-Pbitchord.version=$env:BUILD_VERSION"
+          .\gradlew.bat :desktopApp:packageMsi "-Pbitchord.version=$env:BUILD_VERSION"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item desktopApp/build/compose/binaries/main/exe/*.exe "dist/BitChord-$env:BUILD_VERSION-windows-x64-setup.exe"
           Copy-Item desktopApp/build/compose/binaries/main/msi/*.msi "dist/BitChord-$env:BUILD_VERSION-windows-x64.msi"
+          ./desktopApp/packaging/windows/create-setup.ps1 -Msi "dist/BitChord-$env:BUILD_VERSION-windows-x64.msi" -Output "dist/BitChord-$env:BUILD_VERSION-windows-x64-setup.exe"
           ./desktopApp/packaging/tests/windows-updater-checks.ps1 -Artifacts dist -Version $env:BUILD_VERSION
-          "Unit/helper fixture tests and real artifact metadata passed; actual BitChord installer upgrade not exercised." >> $env:GITHUB_STEP_SUMMARY
+          "Updater helper and published MSI vs setup EXE payload consistency passed; real upgrade tested in separate workflow." >> $env:GITHUB_STEP_SUMMARY
 
       - name: Upload updater diagnostics
         if: ${{ always() && inputs.installers }}
@@ -141,6 +168,18 @@ jobs:
         with:
           name: BitChord-Portable-${{ inputs.version }}
           path: dist/*-portable.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload tested EXE and MSI
+        if: ${{ inputs.installers }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: BitChord-Installers-${{ inputs.version }}
+          path: |
+            dist/*.msi
+            dist/*-setup.exe
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

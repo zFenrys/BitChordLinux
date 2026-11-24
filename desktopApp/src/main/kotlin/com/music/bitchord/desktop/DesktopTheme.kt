@@ -23,18 +23,39 @@ internal enum class DesktopThemeMode(val label: String) {
  */
 internal object DesktopTheme {
     private const val KEY = "desktop_theme_mode"
+    private const val KEY_PITCH_BLACK = "desktop_pitch_black"
 
     var mode: DesktopThemeMode by mutableStateOf(
         DesktopThemeMode.fromStored(DesktopPersistence().string(KEY, DesktopThemeMode.SYSTEM.name)),
     )
         private set
 
-    private var systemDark: Boolean by mutableStateOf(DesktopSystemTheme.isDark())
+    private var systemDark: Boolean by mutableStateOf(mode == DesktopThemeMode.SYSTEM && DesktopSystemTheme.isDark())
+
+    // Trigger the initial appearance read outside the Swing render path.
+    fun initialize() = Unit
+
+    /** Saved independently of the system/light/dark choice; defaults to classic dark. */
+    var pitchBlack: Boolean by mutableStateOf(DesktopPersistence().boolean(KEY_PITCH_BLACK, false))
+        private set
 
     /** Effective theme. Use this for *all* UI decisions, never mode == LIGHT/DARK. */
     val isDark: Boolean get() = resolveDark(mode, systemDark)
     val isLight: Boolean get() = !isDark
-    val palette: DesktopThemePalette get() = if (isDark) DARK_PALETTE else LIGHT_PALETTE
+    val palette: DesktopThemePalette get() = resolvePalette(mode, systemDark, pitchBlack)
+
+    /** Pitch black is an explicit Dark-mode option, not a hidden System-mode override. */
+    internal fun supportsPitchBlack(choice: DesktopThemeMode): Boolean = choice == DesktopThemeMode.DARK
+
+    internal fun resolvePalette(
+        choice: DesktopThemeMode,
+        osDark: Boolean,
+        pitchBlack: Boolean,
+    ): DesktopThemePalette = when {
+        !resolveDark(choice, osDark) -> LIGHT_PALETTE
+        supportsPitchBlack(choice) && pitchBlack -> PITCH_BLACK_PALETTE
+        else -> DARK_PALETTE
+    }
 
     internal fun resolveDark(choice: DesktopThemeMode, osDark: Boolean): Boolean = when (choice) {
         DesktopThemeMode.SYSTEM -> osDark
@@ -51,6 +72,12 @@ internal object DesktopTheme {
         if (mode == value) return
         DesktopPersistence().saveString(KEY, value.name)
         mode = value
+    }
+
+    fun updatePitchBlack(enabled: Boolean) {
+        if (pitchBlack == enabled) return
+        DesktopPersistence().saveBoolean(KEY_PITCH_BLACK, enabled)
+        pitchBlack = enabled
     }
 }
 
@@ -80,6 +107,7 @@ internal data class DesktopThemePalette(
     val subtleFill: Color,
     val stripedRow: Color,
     val navAccent: Color,
+    val navSelectedSurface: Color,
     val sidebarSurface: Color,
     val chromeSurface: Color,
     val lyricsSurface: Color,
@@ -111,10 +139,19 @@ internal val DARK_PALETTE = DesktopThemePalette(
     subtleFill = Color(0x14FFFFFF),
     stripedRow = Color(0x0AFFFFFF),
     navAccent = Color(0xFFFA586A),
+    navSelectedSurface = Color(0xFF2D2D2D),
     sidebarSurface = Color(0xFF0D0D0F),
     chromeSurface = Color(0xFF0D0D0F),
     lyricsSurface = Color(0xFF202020),
     replaySurface = Color(0xFF202020),
+)
+
+/** Opt-in true black across both main content and navigation, without swapping their colors. */
+internal val PITCH_BLACK_PALETTE = DARK_PALETTE.copy(
+    background = Color.Black,
+    surface = Color.Black,
+    sidebarSurface = Color.Black,
+    chromeSurface = Color.Black,
 )
 
 /**
@@ -146,6 +183,7 @@ internal val LIGHT_PALETTE = DesktopThemePalette(
     subtleFill = Color(0x111D2636),
     stripedRow = Color(0x0D1D2636),
     navAccent = Color(0xFFCD3659),
+    navSelectedSurface = Color(0xFFDDDDDD),
     sidebarSurface = Color(0xFFE9ECF2),
     chromeSurface = Color(0xFFF0F2F6),
     lyricsSurface = Color(0xFFEDF0F6),

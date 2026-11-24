@@ -5,6 +5,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import com.music.bitchord.data.canvas.CanvasArtwork
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsSource
@@ -12,6 +13,7 @@ import com.music.bitchord.data.lyrics.LyricsTranslation
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.LastPlayerScreen
+import com.music.bitchord.data.settings.PlayerTheme
 import com.music.bitchord.data.settings.MixBlend
 import com.music.bitchord.data.settings.SmartAnalysis
 import com.music.bitchord.data.settings.TransitionWindow
@@ -56,6 +58,22 @@ internal object DesktopPlayerHost : PlayerHost {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override val settings: DesktopPlayerSettings = DesktopPlayerSettings
+    override val mobileTextChrome: Boolean = true
+    override val automixDetailMaxLines: Int = 5
+
+    var autoMixVisual: StateFlow<DesktopAutoMixVisualSample?> = MutableStateFlow(null)
+    val autoMixCanvasFrame = MutableStateFlow<AutoMixCanvasFrame?>(null)
+
+    @Composable
+    override fun AutoMixArtwork(song: Song, canvasVisible: Boolean, modifier: Modifier) {
+        DesktopAutoMixOverlay(song, modifier, com.music.bitchord.data.model.PLAYER_ART_PX,
+            mini = false, canvasVisible = canvasVisible)
+    }
+
+    @Composable
+    override fun AutoMixAmbient(song: Song, theme: PlayerTheme, modifier: Modifier) {
+        DesktopAutoMixAmbient(song, theme, modifier)
+    }
 
     var mixViewOpen: (Boolean) -> Unit = {}
     override fun onMixViewOpen(open: Boolean) = mixViewOpen(open)
@@ -137,6 +155,22 @@ internal object DesktopPlayerHost : PlayerHost {
 
     @Composable
     override fun rememberOutputPicker(onOpen: () -> Unit): () -> Unit = onOpen
+
+    @Composable
+    override fun PlatformAudioOutputMenu(
+        anchor: Rect?,
+        onDismiss: () -> Unit,
+        onOpenPipeline: () -> Unit,
+        onOpenCast: () -> Unit,
+    ): Boolean {
+        DesktopAudioOutputMenu(
+            onDismiss = onDismiss,
+            anchor = anchor,
+            onOpenPipeline = onOpenPipeline,
+            onOpenCast = onOpenCast,
+        )
+        return true
+    }
 
     override fun selectAudioOutput(id: Int?) {
         val device = id?.let { listed.getOrNull(it) } ?: DesktopAudioDevices.SYSTEM_DEFAULT
@@ -220,6 +254,7 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
             .getOrDefault(LastPlayerScreen.MAIN),
     )
     override val legacyMeshGradient = MutableStateFlow(false)
+    override val playerTheme = DesktopPlayerThemeSettings.theme
     override val lyricsBlur = MutableStateFlow(true)
     override val lyricsOffsetMs = MutableStateFlow(
         persistence.int(KEY_LYRICS_OFFSET, 0).coerceIn(MIN_LYRICS_OFFSET_MS, MAX_LYRICS_OFFSET_MS),
@@ -237,13 +272,17 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
     override val smartFadeEnabled = MutableStateFlow(false)
     override val smartMixInProgress = MutableStateFlow(false)
     override val automixDetail = MutableStateFlow<String?>(null)
+    val automixArtwork = MutableStateFlow(false)
+    val automixMiniArtwork = MutableStateFlow(false)
+    @Volatile var skipArtworkThrough = 0L
+    @Volatile var skipMiniArtworkThrough = 0L
     override val smartMixView = MutableStateFlow<com.music.bitchord.data.settings.MixTransitionView?>(null)
     override val smartMixProgress = MutableStateFlow(0f)
     override val smartMixBlend = MutableStateFlow<MixBlend?>(null)
     override val smartTransitionWindow = MutableStateFlow<TransitionWindow?>(null)
     override val spotifyCanvasAutoHide = MutableStateFlow(true)
     override val syncedLyrics = MutableStateFlow(true)
-    override val translationLanguage = MutableStateFlow("")
+    override val translationLanguage: StateFlow<String> = DesktopTranslationSetting.language
     override val versionAlignmentInProgress = MutableStateFlow(false)
 
     override fun setLastPlayerScreen(value: LastPlayerScreen) {
@@ -292,3 +331,19 @@ private fun DesktopAudioPipeline.toOutputFormat(): OutputFormatUi {
 internal fun lyricsSourceNamed(name: String): LyricsSource? =
     LyricsSource.entries.firstOrNull { it.label.equals(name, ignoreCase = true) }
         ?: LyricsSource.entries.firstOrNull { it.name.equals(name.replace(' ', '_'), ignoreCase = true) }
+
+/** Watch metadata is available for YouTube IDs; local and source-owned IDs use their own artwork. */
+internal fun Song.canFetchDesktopPlayerMetadata(): Boolean =
+    localUri == null && localPath == null && videoId.length == 11 &&
+        videoId.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
+
+internal fun Song.withDesktopPlayerMetadata(metadata: Song?): Song {
+    val links = metadata?.takeIf { it.videoId == videoId } ?: return this
+    return copy(
+        artistId = artistId ?: links.artistId,
+        artists = artists.ifEmpty { links.artists },
+        albumId = albumId ?: links.albumId,
+        albumName = albumName ?: links.albumName,
+        thumbnailUrl = thumbnailUrl?.takeIf { it.isNotBlank() } ?: links.thumbnailUrl,
+    )
+}

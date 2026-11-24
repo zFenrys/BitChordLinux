@@ -2,10 +2,12 @@ package com.music.bitchord.ui.player
 
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.isSupported
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.unit.isSpecified
@@ -22,7 +24,6 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -45,7 +46,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.draw.alpha
-import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -77,6 +77,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -98,7 +99,10 @@ import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.vectorResource
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -170,6 +174,7 @@ internal fun PlaybackOriginCaption(
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
+    val mobileChrome = LocalPlayerChrome.current
     Text(
         text = text,
         style = MaterialTheme.typography.labelSmall.copy(
@@ -179,11 +184,17 @@ internal fun PlaybackOriginCaption(
                 blurRadius = 4f,
             ),
         ),
-        color = LocalPlayerTint.current,
+        color = when {
+            mobileChrome && PlayerPlatform.host.mobileTextChrome ->
+                Color.White.copy(alpha = desktopDirectChromeAlpha(CHROME_FULL_ALPHA))
+            mobileChrome -> Color.White.copy(alpha = CHROME_FULL_ALPHA)
+            else -> LocalPlayerTint.current
+        },
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         textAlign = textAlign,
         modifier = modifier
+            .additiveChrome(mobileChrome)
             .clickable(onClick = onClick)
             .padding(contentPadding),
     )
@@ -220,6 +231,7 @@ internal fun PlayerScrubber(
     // One clock for the bar and the "Mixing" label, so they breathe on the same beat.
     val mixPulse = rememberMixPulse({ mixBlend.value }, enabled = !reduceAnimation)
     Column(Modifier.fillMaxWidth()) {
+        val ink = sliderInk()
         ThinSlider(
             value = shown,
             onValueChange = onScrub,
@@ -228,6 +240,10 @@ internal fun PlayerScrubber(
             mixing = mixing,
             mixPulse = mixPulse,
             transitionWindow = transitionWindow,
+            vibrant = ink != null,
+            activeColor = ink?.active ?: Color.White.copy(alpha = 0.92f),
+            inactiveColor = ink?.inactive ?: Color.White.copy(alpha = 0.26f),
+            markerColor = ink?.marker ?: Color.White.copy(alpha = 0.5f),
         )
         Box(
             modifier = Modifier
@@ -236,19 +252,22 @@ internal fun PlayerScrubber(
                 // so pull the labels back up under it.
                 .offset(y = (-9).dp),
         ) {
+            // The mobile player applies the same translucent-white ink and
+            // blend to both timestamps; draw-cache avoids rebuilding the texts.
+            val timeColor = playerSecondaryColor(0.55f)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().additiveChrome(LocalPlayerChrome.current),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
                     text = formatTime((shown * durationMs).toLong()),
                     style = MaterialTheme.typography.labelMedium,
-                    color = LocalPlayerTint.current.copy(alpha = 0.55f),
+                    color = timeColor,
                 )
                 Text(
                     text = "-" + formatTime(durationMs - (shown * durationMs).toLong()),
                     style = MaterialTheme.typography.labelMedium,
-                    color = LocalPlayerTint.current.copy(alpha = 0.55f),
+                    color = timeColor,
                 )
             }
             // Pinned to the box's own centre rather than squeezed into the gap
@@ -288,12 +307,16 @@ private fun MixingLabel(pulse: MixPulse, modifier: Modifier = Modifier) {
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
             ) { MixViewRequest.open = true }
-            .graphicsLayer { alpha = pulse.cover * pulse.alpha(1f, restShare = MIXING_LABEL_REST) },
+            .graphicsLayer {
+                alpha = pulse.cover * pulse.alpha(1f, restShare = MIXING_LABEL_REST)
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }
+            .additiveChrome(LocalPlayerChrome.current),
         style = MaterialTheme.typography.labelMedium.copy(
             fontWeight = FontWeight.Medium,
             fontSize = (MaterialTheme.typography.labelMedium.fontSize.value + BADGE_SIZE_BUMP).sp,
         ),
-        color = LocalPlayerTint.current.copy(alpha = 0.85f),
+        color = playerSecondaryColor(0.85f),
         maxLines = 1,
     )
 }
@@ -356,6 +379,25 @@ internal fun PlaybackQualityLabel(
         nerdStats = nerdStats,
         modifier = modifier,
     )
+}
+
+/** A compact overlay that stays readable on both light and dark album covers. */
+@Composable
+internal fun BestPartButton(onClick: () -> Unit) {
+    val label = stringResource(Res.string.best_part)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.62f))
+            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+            .clickable(role = Role.Button, onClickLabel = stringResource(Res.string.best_part_description), onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    ) {
+        Icon(BitChordIcons.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
+    }
 }
 
 /**
@@ -438,7 +480,7 @@ internal fun SleeveNerdStats(song: Song, modifier: Modifier = Modifier) {
                 color = Color.White.copy(alpha = 0.5f),
                 // The detailed line runs long on a phone: a second line rather
                 // than an ellipsis through the part that says what the mix is.
-                maxLines = 2,
+                maxLines = PlayerPlatform.host.automixDetailMaxLines,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
@@ -473,6 +515,17 @@ internal fun TransportRow(
     val playSize = if (desktop) 28.dp else if (compact) 58.dp else 74.dp
     val playTouch = if (desktop) 44.dp else if (compact) 76.dp else 92.dp
     val skipSize = if (desktop) 24.dp else if (compact) 44.dp else PLAYER_SKIP_ICON_SIZE
+    val reduceAnimation = LocalPlayerReduceMotion.current
+    val animationsActive = LocalPlayerTransportMotionActive.current
+    val previousMotion = rememberPlayerSkipMotion(active = animationsActive, reduceMotion = reduceAnimation)
+    val nextMotion = rememberPlayerSkipMotion(active = animationsActive, reduceMotion = reduceAnimation)
+    val playVector = vectorResource(Res.drawable.ic_player_play)
+    val pauseVector = vectorResource(Res.drawable.ic_player_pause)
+    val playPauseMotion = rememberExpandedPlayPauseMotion(
+        isPlaying = isPlaying,
+        active = animationsActive && !isLoading && playVector.root.size > 0 && pauseVector.root.size > 0,
+        reduceMotion = reduceAnimation,
+    )
     Row(
         modifier = Modifier.fillMaxWidth(),
         // SpaceAround, not SpaceEvenly: the outer margins take half a gap, so
@@ -489,6 +542,8 @@ internal fun TransportRow(
             onClick = onPrevious,
             enabled = previousEnabled,
             haptic = Haptic.SkipPrevious,
+            skipMotion = previousMotion,
+            skipPrevious = true,
         )
         if (isLoading) {
             // Same footprint as the play/pause target — a smaller box here
@@ -508,6 +563,7 @@ internal fun TransportRow(
                 touchSize = playTouch,
                 onClick = onPlayPause,
                 haptic = if (isPlaying) Haptic.Pause else Haptic.Resume,
+                playPauseMotion = playPauseMotion,
             )
         }
         TransportGlyph(
@@ -519,6 +575,7 @@ internal fun TransportRow(
             onClick = onNext,
             enabled = nextEnabled,
             haptic = Haptic.SkipNext,
+            skipMotion = nextMotion,
         )
     }
 }
@@ -537,6 +594,15 @@ internal fun VolumeRow(
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
 ) {
+    // The small volume glyphs are vibrant in mobile; the desktop only uses
+    // two cached 20dp icon layers when the render backend supports ColorDodge.
+    val desktop = PlayerPlatform.host.mobileTextChrome
+    val vibrant = desktopVibrantChromeEnabled(LocalPlayerChrome.current)
+    val volumeTint = when {
+        vibrant -> if (LocalChromeSoftened.current) Color(0xFFA2A2A2) else Color(0xFFAAAAAA)
+        desktop -> playerSecondaryColor(0.5f)
+        else -> LocalPlayerTint.current.copy(alpha = 0.5f)
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -544,10 +610,11 @@ internal fun VolumeRow(
         Icon(
             Icons.AutoMirrored.Rounded.VolumeDown,
             contentDescription = null,
-            tint = LocalPlayerTint.current.copy(alpha = 0.5f),
-            modifier = Modifier.size(20.dp),
+            tint = volumeTint,
+            modifier = Modifier.size(20.dp).vibrantDiscChrome(vibrant),
         )
         Spacer(Modifier.width(10.dp))
+        val ink = sliderInk()
         ThinSlider(
             value = value(),
             onValueChange = onValueChange,
@@ -555,13 +622,16 @@ internal fun VolumeRow(
             idleHeight = 6.dp,
             activeHeight = 10.dp,
             modifier = Modifier.weight(1f),
+            vibrant = ink != null,
+            activeColor = ink?.active ?: Color.White.copy(alpha = 0.92f),
+            inactiveColor = ink?.inactive ?: Color.White.copy(alpha = 0.26f),
         )
         Spacer(Modifier.width(10.dp))
         Icon(
             Icons.AutoMirrored.Rounded.VolumeUp,
             contentDescription = null,
-            tint = LocalPlayerTint.current.copy(alpha = 0.5f),
-            modifier = Modifier.size(20.dp),
+            tint = volumeTint,
+            modifier = Modifier.size(20.dp).vibrantDiscChrome(vibrant),
         )
     }
 }
@@ -587,7 +657,7 @@ internal fun PlayerActionRow(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleAutoplay: () -> Unit,
-    onOpenOutput: () -> Unit,
+    onOpenOutput: (Rect?) -> Unit,
     onListenTogether: () -> Unit,
     /** Opens [ListenTogetherMembersSheet] rather than settings directly. */
     onOpenListenTogetherMembers: () -> Unit,
@@ -610,6 +680,7 @@ internal fun PlayerActionRow(
                     // opening either closes the other; lit to say which is up.
                     onClick = onToggleLyrics,
                     highlighted = lyricsOpen,
+                    vibrant = true,
                 )
             }
             AnimatedContent(
@@ -685,6 +756,7 @@ internal fun PlayerActionRow(
                     onClick = onToggleQueue,
                     highlighted = queueOpen,
                     haptic = if (queueOpen) Haptic.Tap else Haptic.Expand,
+                    vibrant = true,
                 )
             }
         }
@@ -708,15 +780,21 @@ internal fun CircleGlyph(
     haptic: Haptic = Haptic.Tap,
 ) {
     val haptics = rememberHaptics()
+    val glass = LocalPlayerGlass.current != null
+    val reduceAnimation = LocalPlayerReduceMotion.current
     val discAlpha by animateFloatAsState(
         targetValue = if (active) 0.34f else 0.18f,
         label = "glyphDisc",
     )
+    // The current mobile player has an artwork-reactive ColorDodge disc and a
+    // white glyph. Restrict the offscreen layer to the 34dp disc: drawing the
+    // glyph (or any text) in that layer would soften Skia antialiasing on desktop.
+    val desktop = PlayerPlatform.host.mobileTextChrome
+    val vibrantDisc = desktopVibrantChromeEnabled(LocalPlayerChrome.current)
     Box(
         modifier = Modifier
             .size(34.dp)
             .clip(CircleShape)
-            .background(LocalPlayerTint.current.copy(alpha = discAlpha))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -726,15 +804,33 @@ internal fun CircleGlyph(
             },
         contentAlignment = Alignment.Center,
     ) {
+        Box(
+            modifier = Modifier.matchParentSize()
+                .vibrantDiscChrome(vibrantDisc)
+                .background(
+                    if (!desktop) {
+                        LocalPlayerTint.current.copy(alpha = discAlpha)
+                    } else if (glass && !vibrantDisc) {
+                        Color.White.copy(alpha = discAlpha)
+                    } else if (vibrantDisc) {
+                        VibrantDiscInk.copy(alpha = playerDiscPaintAlpha(discAlpha, blended = true))
+                    } else {
+                        // Software/unsupported-blend fallback retains the mobile
+                        // brightness while avoiding an extra GPU render layer.
+                        Color.White.copy(alpha = playerDiscPaintAlpha(discAlpha, blended = false))
+                    },
+                ),
+        )
+        if (glass) Box(Modifier.matchParentSize().glassRim(CircleShape))
         Crossfade(
             targetState = icon,
-            animationSpec = tween(durationMillis = 180),
+            animationSpec = tween(durationMillis = if (reduceAnimation) 0 else 180),
             label = "playerMenuGlyph",
         ) { glyph ->
             Icon(
                 imageVector = glyph,
                 contentDescription = contentDescription,
-                tint = LocalPlayerTint.current,
+                tint = if (desktop) Color.White else LocalPlayerTint.current,
                 modifier = Modifier.size(19.dp),
             )
         }
@@ -757,8 +853,12 @@ private fun TransportGlyph(
     haptic: Haptic = Haptic.Tap,
     /** Vertical squash of the glyph alone; its width and touch box are untouched. */
     heightScale: Float = 1f,
+    skipMotion: PlayerSkipMotion? = null,
+    skipPrevious: Boolean = false,
+    playPauseMotion: ExpandedPlayPauseMotion? = null,
 ) {
     val haptics = rememberHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
     // Faded rather than hidden: the row keeps its shape at the ends of a queue.
     val alpha by animateFloatAsState(
         targetValue = if (enabled) 1f else 0.3f,
@@ -767,30 +867,71 @@ private fun TransportGlyph(
     Box(
         modifier = Modifier
             .size(touchSize)
+            .then(
+                if (skipMotion != null) Modifier.playerSkipPressCircle(
+                    motion = skipMotion,
+                    interactionSource = interactionSource,
+                    enabled = enabled,
+                    tint = Color.White.copy(alpha = alpha),
+                    glyphSize = size,
+                    diameter = PLAYER_PRESS_CIRCLE_DIAMETER,
+                ) else if (playPauseMotion != null) Modifier.expandedPlayPausePressCircle(
+                    motion = playPauseMotion,
+                    interactionSource = interactionSource,
+                    tint = Color.White.copy(alpha = alpha),
+                    glyphSize = size,
+                    diameter = PLAYER_PRESS_CIRCLE_DIAMETER,
+                ) else Modifier,
+            )
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 enabled = enabled,
             ) {
                 haptics.play(haptic)
+                skipMotion?.onTap()
+                playPauseMotion?.onTap()
                 onClick()
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            painter = painterResource(icon),
-            contentDescription = contentDescription,
-            tint = Color.White.copy(alpha = alpha),
-            modifier = Modifier
-                .size(size)
-                .then(if (heightScale != 1f) Modifier.graphicsLayer { scaleY = heightScale } else Modifier),
-        )
+        if (skipMotion != null) {
+            PlayerSkipGlyph(
+                motion = skipMotion,
+                contentDescription = contentDescription,
+                tint = Color.White.copy(alpha = alpha),
+                modifier = Modifier
+                    .size(size)
+                    .then(if (heightScale != 1f) Modifier.graphicsLayer { scaleY = heightScale } else Modifier),
+                previous = skipPrevious,
+            )
+        } else if (playPauseMotion != null) {
+            ExpandedPlayPauseGlyph(
+                motion = playPauseMotion,
+                interactionSource = interactionSource,
+                playPainter = painterResource(Res.drawable.ic_player_play),
+                pausePainter = painterResource(Res.drawable.ic_player_pause),
+                contentDescription = contentDescription,
+                tint = Color.White.copy(alpha = alpha),
+                modifier = Modifier.size(size),
+            )
+        } else {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = contentDescription,
+                tint = Color.White.copy(alpha = alpha),
+                modifier = Modifier
+                    .size(size)
+                    .then(if (heightScale != 1f) Modifier.graphicsLayer { scaleY = heightScale } else Modifier),
+            )
+        }
     }
 }
 
 /** The skip glyphs' width, and their touch box, beside the larger play button. */
 private val PLAYER_SKIP_ICON_SIZE = 53.dp
 private val PLAYER_SKIP_TOUCH_SIZE = 53.dp
+private val PLAYER_PRESS_CIRCLE_DIAMETER = 60.dp
 
 /**
  * The skip glyphs are drawn a little flatter than they are wide, so the pair
@@ -860,7 +1001,10 @@ private fun Pill(
         modifier = modifier
             .height(BOTTOM_ACTION_SIZE)
             .clip(CircleShape)
-            .background(LocalPlayerTint.current.copy(alpha = 0.12f))
+            .background(
+                if (PlayerPlatform.host.mobileTextChrome) Color.White.copy(alpha = 0.12f)
+                else LocalPlayerTint.current.copy(alpha = 0.12f),
+            )
             .animateContentSize(
                 animationSpec = spring(
                     dampingRatio = 0.82f,
@@ -878,7 +1022,10 @@ private fun PillDivider() {
         Modifier
             .width(1.dp)
             .fillMaxHeight()
-            .background(LocalPlayerTint.current.copy(alpha = 0.20f)),
+            .background(
+                if (PlayerPlatform.host.mobileTextChrome) Color.White.copy(alpha = 0.20f)
+                else LocalPlayerTint.current.copy(alpha = 0.20f),
+            ),
     )
 }
 
@@ -896,20 +1043,24 @@ private fun PillDivider() {
  */
 @Composable
 private fun OutputPartyPill(
-    onOutput: () -> Unit,
+    onOutput: (Rect?) -> Unit,
     onParty: () -> Unit,
     /** Who's in it, before the settings page — see [ListenTogetherMembersSheet]. */
     onOpenMembers: () -> Unit,
 ) {
     val badge = rememberPartyBadge()
     val output = rememberOutputGlyph()
+    var outputBounds by remember { mutableStateOf<Rect?>(null) }
     Pill {
+        Box(Modifier.onGloballyPositioned { outputBounds = it.boundsInRoot() }) {
         PillSegment(
             icon = output.icon,
             iconSize = output.size,
             contentDescription = stringResource(Res.string.audio_output),
-            onClick = onOutput,
+            onClick = { onOutput(outputBounds) },
+            vibrant = true,
         )
+        }
         PillDivider()
         PillSegment(
             // Person rather than Groups: the three-person glyph is drawn half
@@ -996,14 +1147,22 @@ private fun PillSegment(
     tapWindowMs: Long = 0L,
     /** Per-segment override — see [OutputPartyPill]'s three-up capsule. */
     width: Dp = PILL_SEGMENT_WIDTH,
+    /** Only the output icon is dodge-blended, as in mobile. */
+    vibrant: Boolean = false,
 ) {
     val haptics = rememberHaptics()
     val lastTap = remember { mutableLongStateOf(-tapWindowMs) }
+    val desktop = PlayerPlatform.host.mobileTextChrome
+    val vibrantIcon = vibrant && desktopVibrantChromeEnabled(LocalPlayerChrome.current)
     Box(
         modifier = Modifier
             .width(width)
             .height(BOTTOM_ACTION_SIZE)
-            .background(if (highlighted) LocalPlayerTint.current.copy(alpha = 0.14f) else Color.Transparent)
+            .background(
+                if (!highlighted) Color.Transparent
+                else if (desktop) Color.White.copy(alpha = 0.14f)
+                else LocalPlayerTint.current.copy(alpha = 0.14f),
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1019,7 +1178,12 @@ private fun PillSegment(
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
-        val tint = LocalPlayerTint.current.copy(alpha = if (highlighted) 1f else 0.75f)
+        val tint = when {
+            vibrantIcon -> VibrantDiscInk
+            desktop && highlighted -> Color.White
+            desktop -> playerSecondaryColor(0.75f)
+            else -> LocalPlayerTint.current.copy(alpha = if (highlighted) 1f else 0.75f)
+        }
         Crossfade(
             targetState = loading,
             animationSpec = tween(durationMillis = 200),
@@ -1028,7 +1192,7 @@ private fun PillSegment(
             if (isLoading) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(17.dp),
-                    color = LocalPlayerTint.current,
+                    color = if (desktop) Color.White else LocalPlayerTint.current,
                     strokeWidth = 2.dp,
                 )
             } else if (icon != null) {
@@ -1044,7 +1208,8 @@ private fun PillSegment(
                             imageVector = currentIcon,
                             contentDescription = null,
                             tint = tint,
-                            modifier = Modifier.size(currentSize),
+                            // No text is recorded; only the small icon is dodged.
+                            modifier = Modifier.size(currentSize).vibrantDiscChrome(vibrantIcon),
                         )
                     }
                     if (trailingLabel != null) {
@@ -1082,7 +1247,7 @@ private fun PillSegment(
 @Composable
 internal fun OutputCaption(
     accountName: String?,
-    onOpenOutput: () -> Unit,
+    onOpenOutput: (Rect?) -> Unit,
     /** Who's in it, before the settings page — see [ListenTogetherMembersSheet]. */
     onOpenMembers: () -> Unit,
 ) {
@@ -1116,9 +1281,14 @@ internal fun OutputCaption(
     val jamName = badge.hostFirstName
         ?.let { stringResource(Res.string.listen_together_jam, it) }
         ?: stringResource(Res.string.listen_together_jam_unnamed)
+    var captionBounds by remember { mutableStateOf<Rect?>(null) }
     val captionModifier = Modifier
         .fillMaxWidth(0.65f)
-        .clickable { if (badge.inParty) onOpenMembers() else onOpenOutput() }
+        .onGloballyPositioned { captionBounds = it.boundsInRoot() }
+        .additiveChrome(LocalPlayerChrome.current)
+        .clickable {
+            if (badge.inParty) onOpenMembers() else onOpenOutput(captionBounds)
+        }
     if (!badge.inParty && isHiResOutput) {
         ShimmerText(
             text = outputName,
@@ -1133,7 +1303,7 @@ internal fun OutputCaption(
         Text(
             text = if (badge.inParty) jamName else outputName,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-            color = LocalPlayerTint.current.copy(alpha = 0.55f),
+            color = playerSecondaryColor(0.55f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -1212,13 +1382,18 @@ private fun BottomGlyph(
      * ask for a window.
      */
     tapWindowMs: Long = 0L,
+    /** Lyrics, queue and standalone output use mobile's vibrant glyph ink. */
+    vibrant: Boolean = false,
 ) {
     val haptics = rememberHaptics()
     // Read only from the click handler, never during composition, so writing it
     // costs no recomposition. Starts a full window in the past so the first tap
     // is never the one that gets swallowed.
     val lastTap = remember { mutableLongStateOf(-tapWindowMs) }
-    val tileColor = LocalPlayerTint.current.copy(alpha = BOTTOM_ACTIVE_TILE_ALPHA)
+    val desktop = PlayerPlatform.host.mobileTextChrome
+    val vibrantIcon = vibrant && !highlighted && desktopVibrantChromeEnabled(LocalPlayerChrome.current)
+    val tileColor = if (desktop) playerSecondaryColor(BOTTOM_ACTIVE_TILE_ALPHA)
+        else LocalPlayerTint.current.copy(alpha = BOTTOM_ACTIVE_TILE_ALPHA)
     Box(
         modifier = Modifier
             .size(BOTTOM_ACTION_SIZE)
@@ -1260,13 +1435,18 @@ private fun BottomGlyph(
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
-        val tint = LocalPlayerTint.current.copy(alpha = if (highlighted) 1f else 0.75f)
+        val tint = when {
+            vibrantIcon -> VibrantDiscInk
+            desktop && highlighted -> Color.White
+            desktop -> playerSecondaryColor(0.75f)
+            else -> LocalPlayerTint.current.copy(alpha = if (highlighted) 1f else 0.75f)
+        }
         if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = tint,
-                modifier = Modifier.size(26.dp),
+                modifier = Modifier.size(26.dp).vibrantDiscChrome(vibrantIcon),
             )
         } else if (label != null) {
             Text(
@@ -1344,13 +1524,14 @@ internal fun MarqueeText(
     startDelayMillis: Long = 0L,
     trailing: (@Composable () -> Unit)? = null,
     onOverflowChange: (Boolean) -> Unit = {},
+    paused: Boolean = false,
 ) {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         BoxWithConstraints(Modifier.weight(1f, fill = false).clipToBounds()) {
             val maxWidthPx = constraints.maxWidth
-            val layout = remember(text, style, maxWidthPx) {
+            val layout = remember(text, style, maxWidthPx, textMeasurer) {
                 textMeasurer.measure(text = text, style = style, maxLines = 1, softWrap = false)
             }
             val overflowing = layout.size.width > maxWidthPx
@@ -1365,22 +1546,10 @@ internal fun MarqueeText(
                 0
             }
 
-            val offsetX = remember { Animatable(0f) }
-            LaunchedEffect(text, travelPx, startDelayMillis) {
-                offsetX.snapTo(0f)
-                if (travelPx <= 0) return@LaunchedEffect
-                val pxPerMs = with(density) { MARQUEE_DP_PER_SEC.dp.toPx() } / 1000f
-                val scrollMs = (travelPx / pxPerMs).roundToInt().coerceAtLeast(400)
-                delay(startDelayMillis)
-                while (true) {
-                    offsetX.animateTo(-travelPx.toFloat(), tween(scrollMs, easing = LinearEasing))
-                    // Invisible: the trailing copy has arrived at the leading
-                    // one's starting mark, so the line is already back where
-                    // this puts it.
-                    offsetX.snapTo(0f)
-                    delay(MARQUEE_REST_MS)
-                }
-            }
+            val offsetX = rememberPlayerMarqueeOffset(
+                text, travelPx, startDelayMillis, paused,
+                with(density) { MARQUEE_DP_PER_SEC.dp.toPx() } / 1000f, MARQUEE_REST_MS,
+            )
 
             Row(
                 // Measured unbounded so the copies actually lay out at their
@@ -1481,6 +1650,7 @@ internal fun ArtistCreditsMarquee(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     startDelayMillis: Long = 0L,
+    paused: Boolean = false,
 ) {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
@@ -1492,7 +1662,7 @@ internal fun ArtistCreditsMarquee(
             // Measured as one string, exactly as the single-line version measured
             // it, so the line starts crawling at the same moment and travels the
             // same distance.
-            val layout = remember(text, style, maxWidthPx) {
+            val layout = remember(text, style, maxWidthPx, textMeasurer) {
                 textMeasurer.measure(text = text, style = style, maxLines = 1, softWrap = false)
             }
             val overflowing = layout.size.width > maxWidthPx
@@ -1503,21 +1673,10 @@ internal fun ArtistCreditsMarquee(
                 0
             }
 
-            val offsetX = remember { Animatable(0f) }
-            LaunchedEffect(text, travelPx, startDelayMillis) {
-                offsetX.snapTo(0f)
-                if (travelPx <= 0) return@LaunchedEffect
-                val pxPerMs = with(density) { MARQUEE_DP_PER_SEC.dp.toPx() } / 1000f
-                val scrollMs = (travelPx / pxPerMs).roundToInt().coerceAtLeast(400)
-                delay(startDelayMillis)
-                while (true) {
-                    offsetX.animateTo(-travelPx.toFloat(), tween(scrollMs, easing = LinearEasing))
-                    // Invisible, for the reason the single-line version's is: the
-                    // trailing copy has arrived where the leading one started.
-                    offsetX.snapTo(0f)
-                    delay(MARQUEE_REST_MS)
-                }
-            }
+            val offsetX = rememberPlayerMarqueeOffset(
+                text, travelPx, startDelayMillis, paused,
+                with(density) { MARQUEE_DP_PER_SEC.dp.toPx() } / 1000f, MARQUEE_REST_MS,
+            )
 
             Row(
                 modifier = Modifier
@@ -1734,7 +1893,7 @@ private fun LosslessLabel(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val tint = LocalPlayerTint.current.copy(alpha = if (animated) 0.7f else 0.45f)
+        val tint = playerSecondaryColor(if (animated) 0.7f else 0.45f)
         // At the drawable's own size — the wave is wide, the double-D
         // nearly square, and one box squashed one of them.
         Icon(
@@ -1753,7 +1912,7 @@ private fun LosslessLabel(
                     fontWeight = FontWeight.Medium,
                     fontSize = (MaterialTheme.typography.labelMedium.fontSize.value + BADGE_SIZE_BUMP).sp,
                 ),
-                color = LocalPlayerTint.current.copy(alpha = 0.45f),
+                color = playerSecondaryColor(0.45f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1793,8 +1952,8 @@ private fun ShimmerText(
         ),
         label = "lossless-shimmer-progress",
     )
-    val tint = LocalPlayerTint.current
-    val baseColor = tint.copy(alpha = baseAlpha)
+    val tint = if (LocalPlayerChrome.current) Color.White else LocalPlayerTint.current
+    val baseColor = playerSecondaryColor(baseAlpha)
     // The glyphs are laid out and drawn once, in the plain tint, and the moving
     // band is painted over them in the draw phase with SrcIn — which keeps the
     // glyphs' coverage and takes the gradient's colour, the same pixels a
@@ -1879,4 +2038,14 @@ private fun TrackAnalysisState.localizedLabel(): String = when (this) {
     TrackAnalysisState.ANALYSING -> stringResource(Res.string.analysis_in_progress)
     TrackAnalysisState.WAITING -> stringResource(Res.string.waiting)
     TrackAnalysisState.FAILED -> stringResource(Res.string.failed)
+}
+
+/** Upstream v1.10 track ink, guarded by the desktop's existing blend-support policy. */
+private data class SliderInk(val active: Color, val inactive: Color, val marker: Color)
+
+@Composable
+private fun sliderInk(): SliderInk? {
+    if (!desktopVibrantChromeEnabled(LocalPlayerChrome.current)) return null
+    val ink = if (LocalChromeSoftened.current) Color(0xFFA8A8A8) else Color(0xFFB0B0B0)
+    return SliderInk(ink, ink.copy(alpha = 0.60f), ink.copy(alpha = 0.75f))
 }

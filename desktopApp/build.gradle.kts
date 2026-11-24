@@ -87,13 +87,36 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val ortVersion = "1.29.0"
+val ortArtifact = "com.microsoft.onnxruntime:onnxruntime:$ortVersion"
+val ortPlatform = if (targetOs == "windows") "win-x64" else "linux-x64"
+val ortDistribution by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+val targetOnnxRuntime by tasks.registering(Zip::class) {
+    description = "Copies the official ONNX Runtime Java API and native binaries for $ortPlatform."
+    archiveFileName.set("onnxruntime-$ortVersion-$ortPlatform.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("onnxruntime"))
+    inputs.files(ortDistribution)
+    from({ zipTree(ortDistribution.singleFile) })
+    includeEmptyDirs = false
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    eachFile {
+        if (path.startsWith("ai/onnxruntime/native/") &&
+            !path.startsWith("ai/onnxruntime/native/$ortPlatform/")) exclude()
+    }
+}
+
 dependencies {
     // Already on the classpath through the NewPipe extractor.
     implementation("org.jsoup:jsoup:1.22.2")
     implementation("com.google.zxing:core:3.5.3")
 
     implementation(project(":shared"))
-    implementation(project(":sharedUi"))
+    implementation(project(":desktopUi"))
+    implementation(project(":desktopRuntime"))
     // BotGuard, for the PoTokens YouTube's web clients need: the phone runs it in an Android
     // WebView, the desktop in JavaFX's (WebKit). Per-platform jars carry the natives.
     val javafxClassifier = if (targetOs == "windows") "win" else "linux"
@@ -102,10 +125,22 @@ dependencies {
     }
 
     // The shared player loads artwork through Coil, as the phone does.
+    implementation("io.coil-kt.coil3:coil-compose:3.0.4")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
+    // Release notes use Github-Flavored Markdown, not a plain Text field.
+    implementation("org.commonmark:commonmark:0.24.0")
+    implementation("org.commonmark:commonmark-ext-gfm-tables:0.24.0")
+    implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.24.0")
 
-    // Automix runs the same two models the Android build does.
-    implementation("com.microsoft.onnxruntime:onnxruntime:1.29.0")
+    // Keep the official runtime/JNI pair. Desktop installers only need the target x86_64 binaries.
+    add(ortDistribution.name, ortArtifact)
+    if (providers.gradleProperty("bitchord.ort.fullJar").orNull == "true") {
+        implementation(ortArtifact)
+    } else {
+        compileOnly(ortArtifact)
+        testCompileOnly(ortArtifact)
+        runtimeOnly(files(targetOnnxRuntime))
+    }
 
     // Decoding, resampling and demuxing for the audio engine.
     implementation("org.bytedeco:javacpp:$javacppVersion")
@@ -164,6 +199,10 @@ dependencies {
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_21)
+    }
+    // This opt-in probe uses the internal frame host in the Linux Compose pin.
+    if (targetOs == "linux") {
+        sourceSets.named("test") { kotlin.srcDir("src/linuxTest/kotlin") }
     }
 }
 
@@ -379,7 +418,10 @@ tasks.named<ProcessResources>("processResources") {
         include("*.dll")
         into("native")
     }
-    // The Automix models, taken from the Android module rather than copied into this one.
+}
+
+tasks.named<ProcessResources>("processTestResources") {
+    // Offline fixtures for inference tests. Release packages fetch these on demand.
     from(rootProject.file("app/src/main/assets")) {
         include("*.onnx")
         into("models")
@@ -443,7 +485,7 @@ val windowsPortableAssemble by tasks.registering {
                 appendLine("set \"HERE=%~dp0\"")
                 appendLine("set \"RUNNER=java\"")
                 appendLine("if defined JAVA_HOME set \"RUNNER=%JAVA_HOME%\\bin\\java\"")
-                append("\"%RUNNER%\" -Dbitchord.version=$version -Dbitchord.distribution=portable")
+                append("\"%RUNNER%\" -Xms32m -Xmx512m -XX:+UseG1GC -XX:G1PeriodicGCInterval=10000 -XX:G1PeriodicGCSystemLoadThreshold=0 -XX:MinHeapFreeRatio=20 -XX:MaxHeapFreeRatio=40 -XX:-ShrinkHeapInSteps -Dbitchord.version=$version -Dbitchord.distribution=portable")
                 if (moduleIndex.isNotBlank()) append(" -Dbitchord.module.index=$moduleIndex")
                 if (lastfmKey.isNotBlank() && lastfmSharedSecret.isNotBlank()) {
                     append(" -Dbitchord.lastfm.key=$lastfmKey -Dbitchord.lastfm.secret=$lastfmSharedSecret")
@@ -508,8 +550,15 @@ val composeMainClass = "com.music.bitchord.desktop.MainKt"
 compose.desktop {
     application {
         mainClass = composeMainClass
-        jvmArgs("-Xmx512m")
-        jvmArgs("-XX:+UseG1GC", "-XX:G1PeriodicGCInterval=20000", "-XX:G1PeriodicGCSystemLoadThreshold=0")
+        jvmArgs("-Xms32m", "-Xmx512m")
+        jvmArgs(
+            "-XX:+UseG1GC",
+            "-XX:G1PeriodicGCInterval=10000",
+            "-XX:G1PeriodicGCSystemLoadThreshold=0",
+            "-XX:MinHeapFreeRatio=20",
+            "-XX:MaxHeapFreeRatio=40",
+            "-XX:-ShrinkHeapInSteps",
+        )
         jvmArgs("-Dbitchord.version=$appVersion", "-Dbitchord.distribution=installed")
         if (desktopModuleIndexUrl.isNotBlank()) {
             jvmArgs("-Dbitchord.module.index=$desktopModuleIndexUrl")

@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
@@ -41,6 +40,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.music.bitchord.data.model.SearchHistoryEntity
 import com.music.bitchord.data.settings.LibrarySort
 import com.music.bitchord.data.settings.LibraryViewType
@@ -220,7 +220,7 @@ internal fun DesktopLibrarySortMenu() {
         }
         DesktopDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             LibrarySort.entries.forEach { option ->
-                DropdownMenuItem(
+                DesktopDropdownMenuItem(
                     text = {
                         Text(
                             when (option) {
@@ -256,6 +256,7 @@ internal fun DesktopPlayPill(
     onClick: () -> Unit,
     iconOnly: Boolean = false,
     size: Dp = 50.dp,
+    compact: Boolean = false,
 ) {
     Row(
         Modifier
@@ -264,7 +265,7 @@ internal fun DesktopPlayPill(
             .background(DesktopAccent)
             .desktopHoverWash()
             .clickable(onClick = onClick)
-            .then(if (iconOnly) Modifier else Modifier.padding(horizontal = 32.dp)),
+            .then(if (iconOnly) Modifier else Modifier.padding(horizontal = if (compact) 12.dp else 32.dp)),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -272,11 +273,18 @@ internal fun DesktopPlayPill(
             BitChordIcons.Play,
             contentDescription = if (iconOnly) label else null,
             tint = DesktopOnAccent,
-            modifier = Modifier.size(if (iconOnly) size * 0.44f else 18.dp),
+            modifier = Modifier.size(
+                if (iconOnly) size * 0.44f else if (compact) 14.dp else 18.dp,
+            ),
         )
         if (!iconOnly) {
-            Spacer(Modifier.width(8.dp))
-            Text(label, style = MaterialTheme.typography.titleMedium, color = DesktopOnAccent)
+            Spacer(Modifier.width(if (compact) 4.dp else 8.dp))
+            Text(
+                label,
+                style = if (compact) MaterialTheme.typography.titleMedium.copy(fontSize = 12.sp)
+                    else MaterialTheme.typography.titleMedium,
+                color = DesktopOnAccent,
+            )
         }
     }
 }

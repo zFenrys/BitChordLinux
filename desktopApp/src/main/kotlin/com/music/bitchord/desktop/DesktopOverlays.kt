@@ -4,6 +4,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
 
 /**
  * Which of the app's dialogs, sheets and full-page overlays are showing.
@@ -19,7 +20,7 @@ internal class DesktopOverlays {
     var pipeline by mutableStateOf(false)
 
     /** Which device playback is sent to. */
-    var audioOutput by mutableStateOf(false)
+    var audioOutputAnchor by mutableStateOf<Rect?>(null)
 
     /** The party this device is listening with. */
     var listenTogether by mutableStateOf(false)
@@ -27,6 +28,8 @@ internal class DesktopOverlays {
     var downloadManager by mutableStateOf(false)
     var replay by mutableStateOf(false)
     var playlistDialog by mutableStateOf(false)
+    /** Shared Spotify playlist import modal, reachable from Library and Spotify. */
+    var spotifyImport by mutableStateOf(false)
     var rename by mutableStateOf(false)
     var delete by mutableStateOf(false)
     var nowPlaying by mutableStateOf(false)
@@ -60,6 +63,7 @@ internal class DesktopOverlays {
  */
 internal enum class DesktopSettingsPage {
     MAIN,
+    CONTENT_PREFERENCES,
     EQUALIZER,
     AUDIO_OUTPUT,
     LISTEN_TOGETHER,

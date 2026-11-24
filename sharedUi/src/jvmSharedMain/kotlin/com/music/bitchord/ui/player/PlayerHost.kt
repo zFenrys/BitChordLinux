@@ -2,6 +2,7 @@ package com.music.bitchord.ui.player
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.IntSize
 import com.music.bitchord.data.canvas.CanvasArtwork
@@ -11,6 +12,7 @@ import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.LastPlayerScreen
+import com.music.bitchord.data.settings.PlayerTheme
 import com.music.bitchord.data.settings.SmartAnalysis
 import com.music.bitchord.data.settings.MixBlend
 import com.music.bitchord.data.settings.MixTransitionView
@@ -35,6 +37,9 @@ interface PlayerHost {
     val watchOutput: StateFlow<WatchOutputUi> get() = NoWatch
 
     val settings: PlayerSettingsSource
+
+    /** Enable the current mobile player's white/additive text treatment on desktop only. */
+    val mobileTextChrome: Boolean get() = false
 
     /** A Canvas already settled for [song], without a lookup. */
     fun cachedCanvas(song: Song): CanvasArtwork?
@@ -81,6 +86,15 @@ interface PlayerHost {
     @Composable
     fun rememberRemoteArtworkUrl(song: Song?): String?
 
+    /** Optional audio-clock-driven layers over the platform's normal player presentation. */
+    @Composable
+    fun AutoMixArtwork(song: Song, canvasVisible: Boolean, modifier: Modifier) = Unit
+
+    @Composable
+    fun AutoMixAmbient(song: Song, theme: PlayerTheme, modifier: Modifier) = Unit
+
+    val automixDetailMaxLines: Int get() = 2
+
     /** The system output level the player's volume bar drives, if it drives one. */
     val volume: SystemVolume
 
@@ -94,6 +108,15 @@ interface PlayerHost {
      */
     @Composable
     fun rememberOutputPicker(onOpen: () -> Unit): () -> Unit
+
+    /** Returns true when the platform owns presentation of the output picker. */
+    @Composable
+    fun PlatformAudioOutputMenu(
+        anchor: Rect?,
+        onDismiss: () -> Unit,
+        onOpenPipeline: () -> Unit,
+        onOpenCast: () -> Unit,
+    ): Boolean = false
 
     fun selectAudioOutput(id: Int?)
 
@@ -146,7 +169,18 @@ interface PlayerHost {
 private val NoCast = MutableStateFlow(CastUi())
 
 private val DefaultHideStatusBar = MutableStateFlow(false)
+private val DefaultPlayerTheme = MutableStateFlow(PlayerTheme.DEFAULT)
 private val DefaultVideoAspect = MutableStateFlow(16f / 9f)
+
+/** Final calibrated desktop menu glass: fixed 47% tint and 35 dp blur.
+ * This is a style constant, not a persisted setting or debug control.
+ * Mobile menus retain their own independent material.
+ */
+object DesktopMenuGlassStyle {
+    const val TINT_ALPHA: Float = 0.47f
+    const val BLUR_RADIUS_DP: Int = 35
+}
+
 
 private val NoVideoQuality = MutableStateFlow(MusicVideoQualityUi())
 
@@ -216,6 +250,20 @@ object PlayerPlatform {
     fun install(host: PlayerHost) {
         installed = host
     }
+
+    /**
+     * Let isolated Compose tests render player controls with a minimal platform host.
+     * Always restore the previous host, even when a test fails.
+     */
+    internal fun <T> withHostForTest(testHost: PlayerHost, test: () -> T): T {
+        val previous = installed
+        installed = testHost
+        return try {
+            test()
+        } finally {
+            installed = previous
+        }
+    }
 }
 
 /** The settings the player reads, named and typed as the phone's AppSettings has them. */
@@ -231,6 +279,8 @@ interface PlayerSettingsSource {
     val hideVolumeBar: StateFlow<Boolean>
     val lastPlayerScreen: StateFlow<LastPlayerScreen>
     val legacyMeshGradient: StateFlow<Boolean>
+    /** Desktop's three-way choice; Android's existing legacy switch remains compatible. */
+    val playerTheme: StateFlow<PlayerTheme> get() = DefaultPlayerTheme
     val lyricsBlur: StateFlow<Boolean>
     val lyricsOffsetMs: StateFlow<Int>
     val lyricsSourceOrder: StateFlow<List<LyricsSource>>
@@ -343,11 +393,13 @@ class CanvasVideoSpec(
     val onRenderedChanged: (Boolean) -> Unit,
     val onFrameCaptured: (ImageBitmap) -> Unit,
     val refreshFrameEveryMs: Long?,
+    /** Longest edge of a capture. Zero disables sampling. */
     val frameCapturePx: Int,
     val onCoverChanged: (Float) -> Unit,
     val bottomFade: Float,
     val bottomFadeEndPx: Float?,
     val pausedForTransition: Boolean,
+    val playbackIdentity: String? = null,
 )
 
 /**
@@ -372,6 +424,7 @@ fun CanvasArtworkPlayer(
     bottomFade: Float = 0f,
     bottomFadeEndPx: Float? = null,
     pausedForTransition: Boolean = false,
+    playbackIdentity: String? = null,
 ) {
     PlayerPlatform.host.CanvasVideo(
         CanvasVideoSpec(
@@ -390,6 +443,7 @@ fun CanvasArtworkPlayer(
             bottomFade = bottomFade,
             bottomFadeEndPx = bottomFadeEndPx,
             pausedForTransition = pausedForTransition,
+            playbackIdentity = playbackIdentity,
         ),
         modifier,
     )

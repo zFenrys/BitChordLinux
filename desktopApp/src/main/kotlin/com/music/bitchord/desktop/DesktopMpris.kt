@@ -21,51 +21,6 @@ private const val MPRIS_PLAYER_INTERFACE = "org.mpris.MediaPlayer2.Player"
 private const val MPRIS_OBJECT_PATH = "/org/mpris/MediaPlayer2"
 private const val MPRIS_BUS_NAME = "org.mpris.MediaPlayer2.bitchord"
 
-internal data class MprisCapabilities(
-    val canGoNext: Boolean,
-    val canGoPrevious: Boolean,
-    val canPlay: Boolean,
-    val canPause: Boolean,
-    val canSeek: Boolean,
-) {
-    fun asProperties(): Map<String, Variant<*>> = linkedMapOf(
-        "CanGoNext" to Variant(canGoNext),
-        "CanGoPrevious" to Variant(canGoPrevious),
-        "CanPlay" to Variant(canPlay),
-        "CanPause" to Variant(canPause),
-        "CanSeek" to Variant(canSeek),
-    )
-
-    companion object {
-        fun from(playback: DesktopPlaybackState): MprisCapabilities {
-            val hasTrack = playback.song != null
-            return MprisCapabilities(
-                canGoNext = hasTrack,
-                canGoPrevious = hasTrack,
-                canPlay = hasTrack && playback.error == null,
-                canPause = hasTrack,
-                canSeek = hasTrack && durationMs(playback.song, playback.durationMs) > 0L,
-            )
-        }
-    }
-}
-
-internal class MprisCapabilityTracker {
-    private var published: MprisCapabilities? = null
-
-    fun changed(playback: DesktopPlaybackState, force: Boolean = false): Map<String, Variant<*>> {
-        val current = MprisCapabilities.from(playback)
-        val previous = published?.asProperties()
-        published = current
-        return current.asProperties().filterTo(linkedMapOf()) { (name, value) ->
-            force || previous?.get(name)?.value != value.value
-        }
-    }
-}
-
-private fun durationMs(song: Song?, knownDurationMs: Long): Long =
-    knownDurationMs.takeIf { it > 0L } ?: song?.durationText.durationMillis()
-
 interface MprisMetadataType : TypeRef<Map<String, Variant<*>>>
 
 @DBusInterfaceName(MPRIS_ROOT_INTERFACE)
@@ -143,7 +98,8 @@ internal class DesktopMprisController(
     private var publishedLoopStatus = "None"
     private var publishedRate = 1.0
     private var publishedVolume = 1.0
-    private val capabilityTracker = MprisCapabilityTracker()
+    private var publishedDurationMs = 0L
+    private var publishedCapabilities: Map<String, Boolean> = emptyMap()
 
     fun start() {
         if (!isLinux() || synchronized(lock) { started }) return
@@ -200,9 +156,18 @@ internal class DesktopMprisController(
             currentConnection = connection ?: return
             val playbackStatus = playbackStatus(state)
             changed = linkedMapOf()
-            if (force || publishedSongId != state.song?.videoId) {
+            // The length arrives after the track opens, so a change of duration re-sends the metadata too.
+            if (force || publishedSongId != state.song?.videoId || publishedDurationMs != state.durationMs) {
                 changed["Metadata"] = variant(metadata(state.song), "a{sv}")
             }
+            // Clients such as Plasma's media widget read the Can* properties once and then rely on
+            // PropertiesChanged, so a player that starts with no track must announce when they flip.
+            val capabilities = capabilities()
+            capabilities.forEach { (name, value) ->
+                if (force || publishedCapabilities[name] != value) changed[name] = variant(value)
+            }
+            publishedCapabilities = capabilities
+            publishedDurationMs = state.durationMs
             if (force || publishedPlaybackStatus != playbackStatus) {
                 changed["PlaybackStatus"] = variant(playbackStatus)
             }
@@ -218,7 +183,6 @@ internal class DesktopMprisController(
             if (force || publishedVolume != state.volume.toDouble()) {
                 changed["Volume"] = variant(state.volume.toDouble().coerceIn(0.0, 1.0))
             }
-            changed.putAll(capabilityTracker.changed(state, force))
             publishedSongId = state.song?.videoId
             publishedPlaybackStatus = playbackStatus
             publishedShuffle = shuffle
@@ -257,7 +221,6 @@ internal class DesktopMprisController(
             ),
         )
         MPRIS_PLAYER_INTERFACE -> synchronized(lock) {
-            val capabilities = MprisCapabilities.from(state)
             linkedMapOf(
                 "Metadata" to variant(metadata(state.song), "a{sv}"),
                 "PlaybackStatus" to variant(playbackStatus(state)),
@@ -265,16 +228,23 @@ internal class DesktopMprisController(
                 "Rate" to variant(rate),
                 "Shuffle" to variant(shuffle),
                 "Volume" to variant(state.volume.toDouble().coerceIn(0.0, 1.0)),
-                "Position" to variant(state.positionMs.coerceAtLeast(0L) * 1_000L),
+                "Position" to variant(videoClockPosition(state, rate.toFloat()).coerceAtLeast(0L) * 1_000L),
                 "MinimumRate" to variant(0.25),
                 "MaximumRate" to variant(3.0),
-            ).apply {
-                putAll(capabilities.asProperties())
-                put("CanControl", variant(true))
-            }
+                "CanControl" to variant(true),
+            ).also { properties -> capabilities().forEach { (name, value) -> properties[name] = variant(value) } }
         }
         else -> unknownProperty(interfaceName, "")
     }
+
+    /** The Can* flags that depend on the current track; callers hold [lock]. */
+    private fun capabilities(): Map<String, Boolean> = linkedMapOf(
+        "CanGoNext" to (state.song != null),
+        "CanGoPrevious" to (state.song != null),
+        "CanPlay" to (state.song != null && state.error == null),
+        "CanPause" to (state.song != null),
+        "CanSeek" to (state.song != null && durationMs(state.song, state.durationMs) > 0L),
+    )
 
     private fun setProperty(interfaceName: String, propertyName: String, value: Any?) {
         val unwrapped = (value as? Variant<*>)?.value ?: value
@@ -316,6 +286,9 @@ internal class DesktopMprisController(
         playback.song != null && playback.error == null -> "Paused"
         else -> "Stopped"
     }
+
+    private fun durationMs(song: Song?, knownDurationMs: Long): Long =
+        knownDurationMs.takeIf { it > 0L } ?: song?.durationText.durationMillis()
 
     private fun trackPath(song: Song): String =
         "$MPRIS_OBJECT_PATH/track/${Integer.toUnsignedString(song.videoId.hashCode(), 16)}"

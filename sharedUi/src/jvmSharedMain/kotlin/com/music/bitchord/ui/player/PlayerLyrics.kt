@@ -106,6 +106,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import org.jetbrains.compose.resources.stringArrayResource
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -137,6 +138,7 @@ import com.music.bitchord.ui.haptics.Haptic
 import com.music.bitchord.ui.haptics.Haptics
 import com.music.bitchord.ui.haptics.rememberHaptics
 import com.music.bitchord.ui.icons.BitChordIcons
+import com.music.bitchord.ui.LocalLyricAnimationAllowed
 import com.music.bitchord.ui.rememberIsForeground
 import java.util.Locale
 import kotlin.math.PI
@@ -515,13 +517,13 @@ internal fun LyricsStatusWithChange(
 ) {
     val haptics = rememberHaptics()
     Row(
-        modifier = modifier,
+        modifier = modifier.additiveChrome(LocalPlayerChrome.current),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = status,
             style = MaterialTheme.typography.titleMedium,
-            color = LocalPlayerTint.current.copy(alpha = 0.55f),
+            color = if (LocalLyricsPanelColors.current.isLight) LocalLyricsPanelColors.current.secondary else playerSecondaryColor(0.55f),
             textDecoration = if (onStatusClick != null) TextDecoration.Underline else null,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -723,7 +725,9 @@ private fun rememberLyricClock(
     // One loop for the whole run, reading the playhead itself. Keyed on the
     // reading instead, every reading restarted it, and each restart spent a
     // frame waiting for its first frame time — a hitch twice a second.
-    val foreground = visibleOverride ?: rememberIsForeground()
+    // A desktop window can explicitly opt in while unfocused; Android still follows
+    // its normal activity lifecycle, and floating lyrics keep their visibility override.
+    val foreground = visibleOverride ?: LocalLyricAnimationAllowed.current ?: rememberIsForeground()
     LaunchedEffect(engine, playhead, isPlaying, foreground) {
         if (!isPlaying || !foreground) return@LaunchedEffect
         engine.restart()
@@ -1452,10 +1456,14 @@ internal fun TranslationToggleButton(
     onClick: () -> Unit,
 ) {
     val active = showingTranslation || state is LyricsTranslationUiState.Loading
+    // Mobile draws these small utility controls in translucent additive white.
+    // Desktop uses direct artwork-tinted ink to preserve native glyph edges.
+    val desktop = PlayerPlatform.host.mobileTextChrome
     val tint = when {
-        !enabled || state is LyricsTranslationUiState.SameLanguage -> LocalPlayerTint.current.copy(alpha = 0.42f)
-        active -> LocalPlayerTint.current
-        else -> LocalPlayerTint.current.copy(alpha = 0.78f)
+        !enabled || state is LyricsTranslationUiState.SameLanguage ->
+            if (desktop) playerSecondaryColor(0.42f) else LocalPlayerTint.current.copy(alpha = 0.42f)
+        active -> if (desktop) Color.White else LocalPlayerTint.current
+        else -> if (desktop) playerSecondaryColor(0.78f) else LocalPlayerTint.current.copy(alpha = 0.78f)
     }
     val discAlpha by animateFloatAsState(
         targetValue = if (active) 0.34f else 0.18f,
@@ -1465,7 +1473,10 @@ internal fun TranslationToggleButton(
         modifier = Modifier
             .size(34.dp)
             .clip(CircleShape)
-            .background(LocalPlayerTint.current.copy(alpha = discAlpha))
+            .background(
+                if (desktop) Color.White.copy(alpha = discAlpha)
+                else LocalPlayerTint.current.copy(alpha = discAlpha),
+            )
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
@@ -1503,10 +1514,14 @@ internal fun RomanizationToggleButton(
     onClick: () -> Unit,
 ) {
     val active = showingRomanization || state is LyricsTranslationUiState.Loading
+    // Mobile draws these small utility controls in translucent additive white.
+    // Desktop uses direct artwork-tinted ink to preserve native glyph edges.
+    val desktop = PlayerPlatform.host.mobileTextChrome
     val tint = when {
-        !enabled || state is LyricsTranslationUiState.SameLanguage -> LocalPlayerTint.current.copy(alpha = 0.42f)
-        active -> LocalPlayerTint.current
-        else -> LocalPlayerTint.current.copy(alpha = 0.78f)
+        !enabled || state is LyricsTranslationUiState.SameLanguage ->
+            if (desktop) playerSecondaryColor(0.42f) else LocalPlayerTint.current.copy(alpha = 0.42f)
+        active -> if (desktop) Color.White else LocalPlayerTint.current
+        else -> if (desktop) playerSecondaryColor(0.78f) else LocalPlayerTint.current.copy(alpha = 0.78f)
     }
     val discAlpha by animateFloatAsState(
         targetValue = if (active) 0.34f else 0.18f,
@@ -1516,7 +1531,10 @@ internal fun RomanizationToggleButton(
         modifier = Modifier
             .size(34.dp)
             .clip(CircleShape)
-            .background(LocalPlayerTint.current.copy(alpha = discAlpha))
+            .background(
+                if (desktop) Color.White.copy(alpha = discAlpha)
+                else LocalPlayerTint.current.copy(alpha = discAlpha),
+            )
             .clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
@@ -1560,7 +1578,7 @@ internal fun LyricsTranslationMotion(
     content: @Composable (State<Float>?) -> Unit,
 ) {
     val progress = remember { Animatable(1f) }
-    val foreground = rememberIsForeground()
+    val foreground = LocalLyricAnimationAllowed.current ?: rememberIsForeground()
     // Reopening the panel or returning from the background must not replay a
     // previous toggle. A new toggle cancels the previous effect automatically.
     var consumedTrigger by remember { mutableIntStateOf(trigger) }
@@ -1641,6 +1659,7 @@ private fun Modifier.lyricParticles(
  */
 @Composable
 private fun LyricsSkeleton(modifier: Modifier = Modifier) {
+    val skeletonInk = LocalLyricsPanelColors.current.primary
     val sweep = rememberInfiniteTransition(label = "lyricsSkeleton").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -1679,9 +1698,9 @@ private fun LyricsSkeleton(modifier: Modifier = Modifier) {
                                     val startX = -band + sweep.value * (full + band * 2)
                                     val brush = Brush.horizontalGradient(
                                         colors = listOf(
-                                            Color.White.copy(alpha = 0.10f),
-                                            Color.White.copy(alpha = 0.26f),
-                                            Color.White.copy(alpha = 0.10f),
+                                            skeletonInk.copy(alpha = 0.10f),
+                                            skeletonInk.copy(alpha = 0.26f),
+                                            skeletonInk.copy(alpha = 0.10f),
                                         ),
                                         startX = startX,
                                         endX = startX + band,
@@ -1781,6 +1800,8 @@ internal fun LyricsPanel(
      * read from its top edge leaves most of the screen below the words.
      */
     centerFocus: Boolean = LocalCenteredLyrics.current,
+    /** Desktop landscape owns the visible fades and lets early lines start at the top. */
+    landscapeViewport: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val panelPlaying = isPlaying && active
@@ -1849,7 +1870,8 @@ internal fun LyricsPanel(
     val lyricsBlur by PlayerSettings.lyricsBlur.collectAsStateWithLifecycle()
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
 
-    val glowing = !reduceAnimation && !reduceDynamicBlur && lyricsBlur &&
+    val panelPalette = LocalLyricsPanelColors.current
+    val glowing = !panelPalette.isLight && !reduceAnimation && !reduceDynamicBlur && lyricsBlur &&
         renderEffectBlurSupported
 
     LaunchedEffect(listState) {
@@ -1948,12 +1970,16 @@ internal fun LyricsPanel(
         if (active && isSynced && !browsing &&
             focusLine >= 0 && focusLine in lines.indices
         ) {
-            // Centred, the top padding is half the viewport, and it only exists
-            // a frame after the viewport does. Placing against the frame before
-            // it lands would leave the line that whole padding off centre.
+            // Wait for the viewport and its padding before computing the anchor.
+            // Desktop landscape uses a small opening inset: the list clamps at
+            // its start until enough preceding rows exist to center the active one.
             snapshotFlow { listState.layoutInfo }.first {
                 it.viewportSize.height > 0 && (!centered || it.beforeContentPadding > 0)
             }
+            // LayoutInfo can wake this coroutine from a SubcomposeLayout measure.
+            // Imperative scroll forces another measure, so wait for the next frame
+            // before placing the initial line or adjusting its scroll position.
+            withFrameNanos { }
             // Keep the same anchor whether the playback controls are visible or hidden.
             val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == focusLine }
             when {
@@ -2018,7 +2044,7 @@ internal fun LyricsPanel(
                 Text(
                     text = stringResource(Res.string.no_lyrics_for_track),
                     style = MaterialTheme.typography.titleMedium,
-                    color = Color.White.copy(alpha = 0.6f),
+                    color = LocalLyricsPanelColors.current.secondary,
                 )
             }
         }
@@ -2036,14 +2062,14 @@ internal fun LyricsPanel(
             // below takes taps at the initial pass, so while a pick is open it
             // would swallow every choice before the row ever saw it.
             .revealLyricsControlsOnTap(!controlsOpen && !picking, onBottomHalfTap)
-            .fadingEdges(),
+            .then(if (landscapeViewport) Modifier else Modifier.fadingEdges()),
         // Each row carries GLOW_ROOM of its own inset for the halo, so the
         // list hands that much back — otherwise the lines would sit a glow's
         // width further apart and further in than they used to.
-        // Centred, half the viewport above the first line, so that it too can
-        // be brought to the middle.
+        // Other centered layouts retain their half-viewport opening padding.
+        // Desktop landscape fills the top immediately and centers naturally later.
         contentPadding = PaddingValues(
-            top = if (centered) {
+            top = if (centered && !landscapeViewport) {
                 with(LocalDensity.current) { viewportHeight.toDp() } * 0.5f
             } else {
                 40.dp - GLOW_ROOM
@@ -2066,7 +2092,7 @@ internal fun LyricsPanel(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color.White.copy(alpha = 0.14f))
+                            .background(panelPalette.selection.copy(alpha = 0.10f))
                             .padding(horizontal = 11.dp, vertical = 4.dp),
                     ) {
                         Text(
@@ -2076,7 +2102,7 @@ internal fun LyricsPanel(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.5.sp,
                             ),
-                            color = Color.White.copy(alpha = 0.9f),
+                            color = panelPalette.primary.copy(alpha = 0.9f),
                         )
                     }
                 }
@@ -2116,7 +2142,7 @@ internal fun LyricsPanel(
                     // Reading by hand is not following along: the stack flattens
                     // to one brightness so no row is being pointed at.
                     browsing -> BROWSING_ALPHA
-                    else -> LINE_FALLOFF_ALPHA[step]
+                    else -> if (panelPalette.isLight) maxOf(LINE_FALLOFF_ALPHA[step], 0.72f) else LINE_FALLOFF_ALPHA[step]
                 },
                 animationSpec = tween(LYRIC_SETTLE_MS, easing = LYRIC_EASING),
                 label = "lyricAlpha",
@@ -2195,7 +2221,7 @@ internal fun LyricsPanel(
                                 // fills across it, so they light left to right.
                                 val lit = (through * GAP_DOTS - dot).coerceIn(0f, 1f)
                                 drawCircle(
-                                    color = Color.White.copy(
+                                    color = panelPalette.primary.copy(
                                         alpha = GAP_DOT_REST + (1f - GAP_DOT_REST) * lit,
                                     ),
                                     radius = radius,
@@ -2313,8 +2339,8 @@ internal fun LyricsPanel(
                     // is picked is read against what isn't.
                     .background(
                         when {
-                            index in picked -> Color.White.copy(alpha = 0.16f)
-                            picking -> Color.White.copy(alpha = 0.05f)
+                            index in picked -> panelPalette.selection.copy(alpha = 0.16f)
+                            picking -> panelPalette.selection.copy(alpha = 0.05f)
                             else -> Color.Transparent
                         },
                     )
@@ -2405,7 +2431,7 @@ internal fun LyricsPanel(
                     )
                 }
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Column(modifier = shape) {
+                Column(modifier = shape.testTag("lyrics-row-$index")) {
                     PanelVoice(
                         line = line,
                         clock = clock,
@@ -2563,7 +2589,7 @@ private fun PanelVoice(
     // line warms to white as it is reached and cools as it is left. Lyrics
     // with no timing have no line being sung, and stay white throughout.
     val color by animateColorAsState(
-        targetValue = if (isActive || !synced) Color.White else LocalPlayerTint.current,
+        targetValue = if (isActive || !synced) LocalLyricsPanelColors.current.primary else LocalLyricsPanelColors.current.inactive,
         label = "lyricLineColor",
     )
     if (line.isWordSynced && !browsing) {

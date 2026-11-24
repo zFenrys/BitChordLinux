@@ -1,29 +1,19 @@
 package com.music.bitchord.ui.player
 
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.union
 import com.music.bitchord.ui.components.ExplicitBadge
-import com.music.bitchord.ui.theme.stableStatusBarInsets
 
 import com.music.bitchord.sharedui.resources.*
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,10 +33,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,10 +48,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import coil3.request.ImageRequest
@@ -97,18 +88,6 @@ private val LANDSCAPE_COMPACT_HEIGHT = 440.dp
  */
 private val LANDSCAPE_GUTTER_COMPACT = 20.dp
 
-/**
- * How the right column hands over between the player, the lyrics and the
- * queue. The left column never moves, so a crossfade is the whole transition —
- * the same page being turned, not a panel being opened.
- */
-private const val LANDSCAPE_PANE_FADE_IN_MS = 220
-private const val LANDSCAPE_PANE_FADE_IN_DELAY_MS = 90
-private const val LANDSCAPE_PANE_FADE_OUT_MS = 140
-
-/** Which of its three things the player's content column is showing. */
-internal enum class PlayerPane { Main, Lyrics, Queue }
-
 /** The landscape sleeve's corner radius, at rest. */
 internal val LANDSCAPE_ART_CORNER = 10.dp
 
@@ -142,17 +121,18 @@ private val LANDSCAPE_HANDLE_STRIP = 24.dp
 @Composable
 internal fun LandscapePlayerLayout(
     pane: PlayerPane,
+    trackKey: String,
     background: @Composable (Modifier) -> Unit,
     /** The sleeve; handed a modifier that already fixes its square size. */
     artwork: @Composable (Modifier) -> Unit,
     /** The row under the sleeve, emitted into its column. */
     actions: @Composable () -> Unit,
+    /** Kept mounted across pane switches; its text moves independently of the controls. */
+    header: @Composable (compact: Boolean, active: Boolean) -> Unit,
     /** Credits and transport. [compact] is a phone-height window. */
     mainPane: @Composable (compact: Boolean) -> Unit,
     lyricsPane: @Composable () -> Unit,
     queuePane: @Composable () -> Unit,
-    /** Fork: time and volume kept under the sleeve while lyrics or the queue are up. */
-    dock: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier.fillMaxSize()) {
@@ -166,8 +146,20 @@ internal fun LandscapePlayerLayout(
         ) {
             val compact = maxHeight < LANDSCAPE_COMPACT_HEIGHT
             val gutter = if (compact) LANDSCAPE_GUTTER_COMPACT else PLAYER_GUTTER
-
-            Row(
+            val reduceMotion by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+            LandscapePlayerColumns(
+                pane = pane,
+                trackKey = trackKey,
+                compact = compact,
+                gutter = gutter,
+                reduceMotion = reduceMotion,
+                artwork = artwork,
+                actions = actions,
+                header = { active -> header(compact, active) },
+                mainPane = { mainPane(compact) },
+                lyricsPane = lyricsPane,
+                queuePane = queuePane,
+                boundLyricsToArtwork = PlayerPlatform.host.musicVideoFullscreen != null,
                 modifier = Modifier
                     .widthIn(max = LANDSCAPE_PLAYER_MAX_WIDTH)
                     .fillMaxSize()
@@ -175,94 +167,7 @@ internal fun LandscapePlayerLayout(
                         top = LANDSCAPE_HANDLE_STRIP,
                         bottom = if (compact) 8.dp else 20.dp,
                     ),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .padding(horizontal = gutter),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    // The sleeve is square and takes whichever of the two axes
-                    // runs out first once the row below has had its height —
-                    // the column's width on a big tablet, the height on
-                    // anything shorter. Measured here rather than estimated,
-                    // so the row under it can never be pushed off the bottom.
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        artwork(Modifier.size(minOf(maxWidth, maxHeight)))
-                    }
-                    AnimatedContent(
-                        targetState = dock != null && pane != PlayerPane.Main,
-                        modifier = Modifier.fillMaxWidth(),
-                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
-                        label = "landscapeDock",
-                    ) { show ->
-                        if (show && dock != null) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Spacer(Modifier.height(if (compact) 4.dp else 12.dp))
-                                dock()
-                            }
-                        } else {
-                            Spacer(Modifier.height(0.dp))
-                        }
-                    }
-                    Spacer(Modifier.height(if (compact) 12.dp else 24.dp))
-                    actions()
-                }
-
-                AnimatedContent(
-                    targetState = pane,
-                    transitionSpec = {
-                        fadeIn(
-                            tween(
-                                LANDSCAPE_PANE_FADE_IN_MS,
-                                delayMillis = LANDSCAPE_PANE_FADE_IN_DELAY_MS,
-                            ),
-                        ) togetherWith fadeOut(tween(LANDSCAPE_PANE_FADE_OUT_MS))
-                    },
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .padding(vertical = if (!drawerFollowsListScroll && pane == PlayerPane.Lyrics) 64.dp else 0.dp),
-                    label = "landscapePane",
-                ) { shown ->
-                    when (shown) {
-                        PlayerPane.Main -> Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = gutter),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            mainPane(compact)
-                        }
-                        // The lyric sheet and the queue both reach back across
-                        // [PLAYER_GUTTER] on their own (see
-                        // [bleedHorizontally]), so that is the padding they
-                        // get: their scroll areas then run exactly to the
-                        // column's edges.
-                        PlayerPane.Lyrics -> Box(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = PLAYER_GUTTER),
-                        ) {
-                            lyricsPane()
-                        }
-                        PlayerPane.Queue -> Box(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = PLAYER_GUTTER),
-                        ) {
-                            queuePane()
-                        }
-                    }
-                }
-            }
+            )
 
             // The sheet closes from a downward drag anywhere nothing else
             // claims, as it does in portrait; this is only the promise.
@@ -274,7 +179,13 @@ internal fun LandscapePlayerLayout(
                     .height(5.dp)
                     .shadow(2.dp, RoundedCornerShape(3.dp), clip = false)
                     .clip(RoundedCornerShape(3.dp))
-                    .background(Color.White.copy(alpha = 0.70f)),
+                    .background(
+                        Color.White.copy(
+                            alpha = if (PlayerPlatform.host.mobileTextChrome) {
+                                DESKTOP_PLAYER_HANDLE_ALPHA
+                            } else 0.70f,
+                        ),
+                    ),
             )
         }
     }
@@ -301,6 +212,7 @@ internal fun LandscapeArtwork(
     canvasRendered: Boolean,
     isPlaying: Boolean,
     onCanvasRenderedChange: (Boolean) -> Unit,
+    playbackIdentity: String,
     modifier: Modifier = Modifier,
     /** Halts the clip for a transition — see [CanvasArtworkPlayer]'s own. */
     pausedForTransition: Boolean = false,
@@ -311,26 +223,18 @@ internal fun LandscapeArtwork(
     sleeveShape: () -> Shape = { LandscapeArtShape },
     /** How much of the sleeve's shadow is cast, 1 at rest. */
     shadowFraction: () -> Float = { 1f },
+    artworkOverlay: @Composable BoxScope.() -> Unit = {},
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
     val casts = artLoaded || canvasRendered
+    val canvasCover = remember(canvas?.url, playbackIdentity) { mutableFloatStateOf(0f) }
     Box(modifier = modifier) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                // What `.shadow` and then `.clip` laid down, asked for in the
-                // layers' own blocks so a docking player can move them
-                // without recomposing the sleeve.
-                //
-                // Only cast once there is a picture: on the flat placeholder
-                // tile a shadow reads as a second, darker square.
                 .graphicsLayer {
+                    // Update the shadow and clip together through the docking transition.
                     shadowElevation = if (casts) 14.dp.toPx() * shadowFraction() else 0f
-                    shape = sleeveShape()
-                    // As `.shadow` did: it clips only when it casts.
-                    clip = casts
-                }
-                .graphicsLayer {
                     shape = sleeveShape()
                     clip = true
                 }
@@ -350,11 +254,13 @@ internal fun LandscapeArtwork(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 onState = onArtState,
-                // Not drawn under a clip that got there first — see the
-                // portrait sleeve's note on TextureView stacking order.
+                // Keep the sleeve available for the fade and fallback. An opaque
+                // cropped clip already fills the same layer.
                 modifier = Modifier
                     .fillMaxSize()
-                    .drawWithContent { if (artLoaded || !canvasRendered) drawContent() },
+                    .drawWithContent {
+                        if (!canvasRendered || (artLoaded && canvasCover.floatValue < 1f)) drawContent()
+                    },
             )
             canvas?.let { clip ->
                 CanvasArtworkPlayer(
@@ -362,9 +268,13 @@ internal fun LandscapeArtwork(
                     isPlaying = isPlaying,
                     pausedForTransition = pausedForTransition,
                     onRenderedChanged = onCanvasRenderedChange,
+                    frameCapturePx = 0,
+                    onCoverChanged = { canvasCover.floatValue = it },
+                    playbackIdentity = playbackIdentity,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+            artworkOverlay()
         }
         overlay()
     }
@@ -376,16 +286,12 @@ internal fun LandscapeArtwork(
  * the volume bar — the portrait half-player, less the row the left column
  * already has.
  *
- * Centred in the column rather than pinned to its foot: there is no artwork
- * above it here to hand the spare height to.
+ * Its parent places it beneath the persistent track header, independently of
+ * the metadata's slide and the lyrics/queue transition.
  */
 @Composable
 internal fun LandscapeMainPane(
     compact: Boolean,
-    /** "Playing from …", or null where Settings hides it. */
-    caption: String?,
-    onOpenCaption: () -> Unit,
-    credits: @Composable () -> Unit,
     /** The one-line lyric over the scrubber; null where synced lyrics are off. */
     lyricStrip: (@Composable () -> Unit)?,
     scrubber: @Composable () -> Unit,
@@ -397,19 +303,9 @@ internal fun LandscapeMainPane(
     Column(
         modifier = modifier
             .widthIn(max = PLAYER_MAX_WIDTH)
-            .fillMaxWidth(),
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
     ) {
-        if (caption != null) {
-            PlaybackOriginCaption(
-                text = caption,
-                onClick = onOpenCaption,
-                textAlign = TextAlign.Start,
-                contentPadding = PaddingValues(vertical = 2.dp),
-            )
-            Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
-        }
-        credits()
-        Spacer(Modifier.height(if (compact) 2.dp else 10.dp))
         lyricStrip?.invoke()
         scrubber()
         Spacer(Modifier.height(if (compact) 0.dp else 8.dp))
@@ -421,108 +317,181 @@ internal fun LandscapeMainPane(
     }
 }
 
+/** A single snapshot keeps the playback origin and both credit lines on the same track. */
+private data class LandscapeTrackMetadata(val song: Song, val caption: String?)
+
+@Composable
+internal fun LandscapeTrackHeader(
+    compact: Boolean,
+    song: Song,
+    caption: String?,
+    onOpenCaption: () -> Unit,
+    onOpenAlbum: (String) -> Unit,
+    onOpenArtist: (browseId: String?, name: String) -> Unit,
+    active: Boolean,
+    reduceMotion: Boolean,
+    actions: @Composable () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        LandscapeMetadataMotion(
+            value = LandscapeTrackMetadata(song, caption),
+            identity = { it.song.videoId },
+            animate = active && !reduceMotion,
+            modifier = Modifier.weight(1f).additiveChrome(LocalPlayerChrome.current),
+        ) { displayed, moving, interactive ->
+            Column {
+                displayed.caption?.let { label ->
+                    PlaybackOriginCaption(
+                        text = label,
+                        onClick = { if (interactive) onOpenCaption() },
+                        textAlign = TextAlign.Start,
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                    )
+                    Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+                }
+                LandscapeCreditsText(
+                    song = displayed.song,
+                    onOpenAlbum = { if (interactive) onOpenAlbum(it) },
+                    onOpenArtist = { id, name -> if (interactive) onOpenArtist(id, name) },
+                    marqueeEnabled = active && !reduceMotion,
+                    marqueePaused = moving,
+                )
+            }
+        }
+        // These callbacks and icons always belong to the live track. They are outside the
+        // moving/clipped metadata slot and never disappear with an outgoing title.
+        actions()
+    }
+}
+
+/** Credits in the music-video layout use the same motion without a second nested transition. */
 /**
- * Title, artist, like and the three-dot menu, for the landscape player.
- *
- * Marquee rather than a plain ellipsis, matching the portrait player: a tablet
- * is wider, not infinitely wide, and a long title truncated on the one surface
- * with room to scroll it would be the odd one out.
+ * Android's narrow landscape layout keeps its compact 16sp artist line.
+ * Desktop has the width for the 20sp portrait credit that the mobile screenshot
+ * uses. Both keep upstream's logical W500 cut and the chosen SF Pro family.
  */
+internal fun landscapeArtistTextStyle(
+    mobilePortrait: TextStyle,
+    compactLandscape: TextStyle,
+    desktopPlayer: Boolean,
+): TextStyle = (if (desktopPlayer) mobilePortrait else compactLandscape)
+    .copy(fontWeight = FontWeight.W500)
+
 @Composable
 internal fun LandscapeCredits(
     song: Song,
     signedIn: Boolean,
     likeStatus: LikeStatus,
-    /** The menu glyph is briefly the undo arrow after a quality upgrade. */
     showRevertCue: Boolean,
     onToggleLike: () -> Unit,
     onOpenMenu: () -> Unit,
     onOpenAlbum: (String) -> Unit,
-    /** Null browse id for anyone but the lead credit — see [NowPlayingScreen]. */
     onOpenArtist: (browseId: String?, name: String) -> Unit,
     modifier: Modifier = Modifier,
     showActions: Boolean = true,
 ) {
-    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        Crossfade(
-            targetState = song.title to song.artist,
-            animationSpec = tween(durationMillis = 300),
-            modifier = Modifier.weight(1f),
-            label = "landscapeCredits",
-        ) {
-            Column {
-                var titleOverflowing by remember { mutableStateOf(false) }
-                val artistColor = LocalPlayerTint.current.copy(alpha = 0.55f)
-                MarqueeText(
-                    text = song.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White,
-                    onOverflowChange = { titleOverflowing = it },
-                    // After the title, in the artist line's colour.
-                    trailing = if (song.isExplicit == true) {
-                        { ExplicitBadge(artistColor) }
-                    } else {
-                        null
-                    },
-                    modifier = Modifier.opensPage(song.albumId, onOpenAlbum),
-                )
-                Spacer(Modifier.height(2.dp))
-                ArtistCreditsMarquee(
-                    text = song.artist,
-                    credits = remember(song.artist, song.artists, song.artistId) {
-                        artistCredits(song.artist, song.artists, song.artistId)
-                    },
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.W500),
-                    color = artistColor,
-
-                    // A title that's also scrolling gets to go first — starting
-                    // together reads as clutter, so the artist waits a beat.
-                    startDelayMillis = if (titleOverflowing) MARQUEE_ARTIST_STAGGER_MS else 0L,
-                    onOpenArtist = onOpenArtist,
-                )
-            }
+    val reduceMotion by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        LandscapeMetadataMotion(song, { it.videoId }, !reduceMotion, Modifier.weight(1f).additiveChrome(LocalPlayerChrome.current)) { displayed, moving, interactive ->
+            LandscapeCreditsText(
+                song = displayed,
+                onOpenAlbum = { if (interactive) onOpenAlbum(it) },
+                onOpenArtist = { id, name -> if (interactive) onOpenArtist(id, name) },
+                marqueeEnabled = !reduceMotion,
+                marqueePaused = moving,
+            )
         }
         if (showActions) LandscapeTrackActions(song, signedIn, likeStatus, showRevertCue, onToggleLike, onOpenMenu)
     }
 }
 
 @Composable
-internal fun LandscapeTrackActions(song: Song, signedIn: Boolean, likeStatus: LikeStatus,
-    showRevertCue: Boolean, onToggleLike: () -> Unit, onOpenMenu: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Spacer(Modifier.width(10.dp))
-        // Same gate as the portrait player's: no account to like against for a
-        // guest — but a local file or a finished download is liked on the
-        // device, which needs none.
-        if (signedIn || song.localUri != null) {
-            val liked = likeStatus == LikeStatus.LIKE
-            CircleGlyph(
-                icon = if (liked) BitChordIcons.HeartFilled else BitChordIcons.Heart,
-                contentDescription = stringResource(
-                    if (liked) Res.string.remove_from_liked else Res.string.like,
-                ),
-                onClick = onToggleLike,
-                active = liked,
-                haptic = if (liked) Haptic.ToggleOff else Haptic.ToggleOn,
-            )
-            Spacer(Modifier.width(8.dp))
-        }
-        CircleGlyph(
-            icon = if (showRevertCue) Icons.AutoMirrored.Rounded.Undo else Icons.Rounded.MoreHoriz,
-            contentDescription = stringResource(Res.string.more),
-            onClick = onOpenMenu,
+private fun LandscapeCreditsText(
+    song: Song,
+    onOpenAlbum: (String) -> Unit,
+    onOpenArtist: (String?, String) -> Unit,
+    marqueeEnabled: Boolean,
+    marqueePaused: Boolean,
+) {
+    Column {
+        var titleOverflowing by remember(song.videoId) { mutableStateOf(false) }
+        val artistColor = playerSecondaryColor(0.55f)
+        MarqueeText(
+            text = song.title,
+            style = MaterialTheme.typography.titleLarge,
+            color = Color.White,
+            enabled = marqueeEnabled,
+            paused = marqueePaused,
+            onOverflowChange = { titleOverflowing = it },
+            trailing = if (song.isExplicit == true) ({ ExplicitBadge(artistColor) }) else null,
+            modifier = Modifier.opensPage(song.albumId, onOpenAlbum),
+        )
+        Spacer(Modifier.height(2.dp))
+        ArtistCreditsMarquee(
+            text = song.artist,
+            credits = remember(song.artist, song.artists, song.artistId) {
+                artistCredits(song.artist, song.artists, song.artistId)
+            },
+            style = landscapeArtistTextStyle(
+                mobilePortrait = MaterialTheme.typography.titleLarge,
+                compactLandscape = MaterialTheme.typography.titleMedium,
+                desktopPlayer = PlayerPlatform.host.mobileTextChrome,
+            ),
+            color = artistColor,
+            enabled = marqueeEnabled,
+            paused = marqueePaused,
+            startDelayMillis = if (titleOverflowing) MARQUEE_ARTIST_STAGGER_MS else 0L,
+            onOpenArtist = onOpenArtist,
         )
     }
 }
 
+@Composable
+internal fun LandscapeTrackActions(song: Song, signedIn: Boolean, likeStatus: LikeStatus,
+    showRevertCue: Boolean, onToggleLike: () -> Unit, onOpenMenu: () -> Unit,
+    desktop: Boolean = PlayerPlatform.host.musicVideoFullscreen != null) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.width(10.dp))
+        GlassDiscPair {
+            // The desktop keeps a local liked library even without YouTube sign-in.
+            // Keep Android's existing guest behavior; never hide the desktop heart.
+            if (landscapeLikeVisible(
+                    signedIn = signedIn,
+                    localSong = song.localUri != null,
+                    desktop = desktop,
+                )) {
+                val liked = likeStatus == LikeStatus.LIKE
+                CircleGlyph(
+                    // Desktop follows the current mobile star for the Liked
+                    // playlist; retain the fork's old heart on Android.
+                    icon = when {
+                        PlayerPlatform.host.mobileTextChrome && liked -> BitChordIcons.StarFilled
+                        PlayerPlatform.host.mobileTextChrome -> BitChordIcons.Star
+                        liked -> BitChordIcons.HeartFilled
+                        else -> BitChordIcons.Heart
+                    },
+                    contentDescription = stringResource(
+                        if (liked) Res.string.remove_from_liked else Res.string.like,
+                    ),
+                    onClick = onToggleLike,
+                    active = liked,
+                    haptic = if (liked) Haptic.ToggleOff else Haptic.ToggleOn,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            CircleGlyph(
+                icon = if (showRevertCue) Icons.AutoMirrored.Rounded.Undo else Icons.Rounded.MoreHoriz,
+                contentDescription = stringResource(Res.string.more),
+                onClick = onOpenMenu,
+            )
+        }
+    }
+}
+
 /**
- * The landscape player's right column with the lyrics open: the sheet, and
- * under it the romanize / source / translate bar.
- *
- * The bar is where the portrait player's status line and its two floating
- * toggles went. There the line sits over the scrubber and the toggles float
- * over the foot of the words; here there is no scrubber beside the lyrics, and
- * the bar gives all three a place of their own that costs the sheet no lines.
+ * The landscape lyric sheet and its existing romanize / source / translate bar.
+ * Desktop reveals the bar on hover and borrows space from the visible sheet;
+ * touch and standalone sidebar callers keep their permanently visible bar.
  */
 @Composable
 internal fun LandscapeLyricsPane(
@@ -537,15 +506,18 @@ internal fun LandscapeLyricsPane(
     pickBar: @Composable () -> Unit = {},
     romanizationToggle: @Composable () -> Unit,
     translationToggle: @Composable () -> Unit,
+    revealControlsOnHover: Boolean = false,
+    controlsPinned: Boolean = false,
+    reduceMotion: Boolean = false,
     modifier: Modifier = Modifier,
     panel: @Composable (Modifier) -> Unit,
 ) {
-    Column(modifier = modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
+    LandscapeLyricsFrame(
+        revealControlsOnHover = revealControlsOnHover,
+        controlsPinned = controlsPinned || picking,
+        reduceMotion = reduceMotion,
+        modifier = modifier,
+        lyrics = {
             if (hasLyrics) {
                 panel(Modifier.fillMaxSize())
             } else {
@@ -561,36 +533,38 @@ internal fun LandscapeLyricsPane(
                     modifier = Modifier.align(Alignment.Center),
                 )
             }
-        }
-        // While a pick is open the row below gives way to the bar: the two
-        // toggles in it would redraw the very lines the pick is indexing, and
-        // the status line is the one thing the bar's own Cancel and Share sit
-        // where.
-        if (picking) {
-            Box(Modifier.fillMaxWidth()) { pickBar() }
-        } else {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Fixed slots either side whether or not the toggles are drawn, so
-            // the status line stays centred as lyrics arrive.
-            Box(Modifier.size(34.dp)) { if (hasLyrics) romanizationToggle() }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                LyricsStatusWithChange(
-                    status = status,
-                    onStatusClick = onStatusClick,
-                )
+        },
+        controls = {
+            // While a pick is open the row below gives way to the bar: the two
+            // toggles in it would redraw the very lines the pick is indexing, and
+            // the status line is the one thing the bar's own Cancel and Share sit
+            // where.
+            if (picking) {
+                Box(Modifier.fillMaxWidth()) { pickBar() }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Fixed slots either side whether or not the toggles are drawn, so
+                    // the status line stays centred as lyrics arrive.
+                    Box(Modifier.size(34.dp)) { if (hasLyrics) romanizationToggle() }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        LyricsStatusWithChange(
+                            status = status,
+                            onStatusClick = onStatusClick,
+                        )
+                    }
+                    Box(Modifier.size(34.dp)) { if (hasLyrics) translationToggle() }
+                }
             }
-            Box(Modifier.size(34.dp)) { if (hasLyrics) translationToggle() }
-        }
-        }
-    }
+        },
+    )
 }

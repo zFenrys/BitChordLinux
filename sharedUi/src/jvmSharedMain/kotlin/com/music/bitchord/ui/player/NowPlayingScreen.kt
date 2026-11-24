@@ -1,5 +1,7 @@
 package com.music.bitchord.ui.player
 
+import com.music.bitchord.data.settings.PlayerTheme
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.unit.constrainHeight
@@ -42,6 +44,7 @@ import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
@@ -130,6 +133,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -747,6 +751,8 @@ fun NowPlayingScreen(
      */
     windowHeight: Dp,
     modifier: Modifier = Modifier,
+    bestPartStartMs: Long? = null,
+    onBestPartSeek: (Long) -> Unit = onSeek,
 ) {
     val density = LocalDensity.current
     val haptics = rememberHaptics()
@@ -763,6 +769,11 @@ fun NowPlayingScreen(
     // The sleeve's own colour, lifted pale, read off the decode the scrim above
     // already made. Plain white until it is known, and for a sleeve with no
     // colour to give.
+    // Desktop draws text directly rather than adding white glyphs through an
+    // offscreen blend layer. Its secondary ink therefore uses the same pale
+    // cover tint already cached with the artwork seed; this costs no extra
+    // decoding because the status-bar luminance above reads the same seed.
+    val mobileTextChrome = PlayerPlatform.host.mobileTextChrome
     val artworkTint = rememberPlayerTint(remoteArt, ART_PX) ?: Color.White
 
     // Media-player convention: the player always owns light status icons. The
@@ -784,7 +795,12 @@ fun NowPlayingScreen(
     var showVideoQuality by remember { mutableStateOf(false) }
     var showLyricsProviders by remember { mutableStateOf(false) }
     // Gated on the Bluetooth permission the first time — see [rememberOutputPicker].
+    var audioOutputAnchor by remember { mutableStateOf<Rect?>(null) }
     val openAudioOutput = rememberOutputPicker { showAudioOutput = true }
+    val openAnchoredAudioOutput: (Rect?) -> Unit = { anchor ->
+        audioOutputAnchor = anchor
+        openAudioOutput()
+    }
     // Listening in a party whose host has taken the controls: the transport
     // keeps only play/pause, which from here moves this device alone.
     val controlsLocked = rememberControlsLocked()
@@ -815,6 +831,28 @@ fun NowPlayingScreen(
     // track" check lives.
     val spotifyCanvasAutoHide by PlayerSettings.spotifyCanvasAutoHide.collectAsStateWithLifecycle()
     val mixing by PlayerSettings.smartMixInProgress.collectAsStateWithLifecycle()
+    var bestPartHeard by remember(song.videoId, song.queueEntryId) { mutableStateOf(false) }
+    val bestPartAhead by remember(bestPartStartMs, position) {
+        derivedStateOf { bestPartStartMs != null && position.positionMs < bestPartStartMs - 400L }
+    }
+    val atBestPart by remember(bestPartStartMs, position) {
+        derivedStateOf {
+            bestPartStartMs != null &&
+                position.positionMs in (bestPartStartMs - 400L)..(bestPartStartMs + 20_000L)
+        }
+    }
+    LaunchedEffect(song.videoId, song.queueEntryId, atBestPart) {
+        if (atBestPart) bestPartHeard = true
+    }
+    val showBestPart = bestPartAhead && !bestPartHeard && !controlsLocked && !mixing &&
+        !isLoading && !audioVersionSwitching
+    val seekBestPart = {
+        val start = bestPartStartMs
+        if (showBestPart && start != null && !bestPartHeard) {
+            bestPartHeard = true
+            onBestPartSeek(start)
+        }
+    }
     // A music video plays its own picture where the sleeve is — see
     // [MusicVideoSurface] — and takes the place of any animated cover.
     val videoMode = videoEnabled && showsMusicVideo(song)
@@ -849,6 +887,10 @@ fun NowPlayingScreen(
     val canvasRenderedState = remember(canvas?.url) { mutableStateOf(false) }
     var canvasRendered by canvasRenderedState
     var canvasFrame by remember(canvas?.url) { mutableStateOf<ImageBitmap?>(null) }
+    val onCanvasRenderedChange: (Boolean) -> Unit = { rendered ->
+        canvasRendered = rendered
+        if (!rendered) canvasFrame = null
+    }
     // Spotify's phone presentation starts with the full control deck over its
     // video. It leaves on a Canvas tap, or after the optional idle timeout.
     var spotifyCanvasControlsOpen by remember(canvas?.url) { mutableStateOf(true) }
@@ -864,6 +906,9 @@ fun NowPlayingScreen(
     val canvasCover = remember(canvas?.url) { mutableFloatStateOf(0f) }
     // v1.5's backdrop, kept behind a switch — see [PlayerSettings.legacyMeshGradient].
     val legacyMesh by PlayerSettings.legacyMeshGradient.collectAsStateWithLifecycle()
+    val selectedPlayerTheme by PlayerSettings.playerTheme.collectAsStateWithLifecycle()
+    // Keep Android's pre-existing Legacy toggle working; desktop uses the three-way setting.
+    val playerBackdropTheme = if (legacyMesh) PlayerTheme.LEGACY else selectedPlayerTheme
     // The backdrop's colours, taken off the artwork's own arrangement rather
     // than quantised out of it — see [ArtworkMesh].
     //
@@ -879,7 +924,7 @@ fun NowPlayingScreen(
     // with it every few seconds. What keeps that affordable is the size of each
     // read, not the number of them: the frame comes back at `frameCapturePx`
     // rather than full-bleed, and is averaged on a stride off the main thread.
-    val meshRefreshMs = MESH_REFRESH_MS
+    val meshRefreshMs = MESH_REFRESH_MS.takeIf { playerBackdropTheme != PlayerTheme.SIMPLE }
 
     val scrub = rememberPlayerScrub(song.videoId, position, durationMs)
     // Read by the scrubber itself — see [PlayerScrubber.shown].
@@ -1373,7 +1418,7 @@ fun NowPlayingScreen(
     }
     // Portrait clips always use the existing artwork mesh, even if the user
     // selected the legacy backdrop for ordinary artwork.
-    val artMesh = if (legacyMesh && !canvasFirstPortrait) null else
+    val artMesh = if (playerBackdropTheme != PlayerTheme.DEFAULT) null else
         key(song.videoId) { rememberArtworkMesh(remoteArt, canvasFrame, ART_PX) }
     // Whether the banner is the presentation at all: full-bleed is on, and there
     // is something to blow out. The collapse is deliberately *not* part of this:
@@ -1540,19 +1585,19 @@ fun NowPlayingScreen(
             onToggleShuffle = onToggleShuffle,
             onCycleRepeat = onCycleRepeat,
             onToggleAutoplay = onToggleAutoplay,
-            onOpenOutput = openAudioOutput,
+            onOpenOutput = openAnchoredAudioOutput,
             onListenTogether = onListenTogether,
             onOpenListenTogetherMembers = openListenTogetherMembers,
         )
         // Keep the current output caption visible in every state.
         Spacer(Modifier.height(18.dp))
         Box(
-            modifier = Modifier.fillMaxWidth().height(20.dp),
+            modifier = Modifier.fillMaxWidth().height(20.dp).testTag("player-output-caption"),
             contentAlignment = Alignment.TopCenter,
         ) {
             OutputCaption(
                 accountName = accountName,
-                onOpenOutput = openAudioOutput,
+                onOpenOutput = openAnchoredAudioOutput,
                 onOpenMembers = openListenTogetherMembers,
             )
         }
@@ -1572,6 +1617,7 @@ fun NowPlayingScreen(
             AudioOutputSheet(
                 hazeState = playerHaze,
                 accountName = accountName,
+                anchor = audioOutputAnchor,
                 onDismiss = { showAudioOutput = false },
                 onOpenPipeline = { showAudioPipeline = true },
                 onOpenCast = { showCast = true },
@@ -1648,8 +1694,8 @@ fun NowPlayingScreen(
     val fullArtworkBlurImage = rememberFullArtworkBlurImage(
         imageUrl = remoteArt,
         artPx = ART_PX,
-        prepare = landscape || tabletArtworkBackdrop || lyricsOpen || queueOpen ||
-            playerPrewarmStage >= 1,
+        prepare = playerBackdropTheme == PlayerTheme.SIMPLE ||
+            landscape || tabletArtworkBackdrop || lyricsOpen || queueOpen || playerPrewarmStage >= 1,
     )
     // One movable Image node, not two backdrop call sites. Compose carries it
     // between the portrait and landscape players; only the cached bitmap
@@ -1772,9 +1818,49 @@ fun NowPlayingScreen(
         animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
         label = "playerTint",
     )
-    CompositionLocalProvider(LocalPlayerTint provides playerTint) {
-        val videoLyricsPane: @Composable () -> Unit = {
+    val reduceBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    // Mobile uses additive white chrome for titles, artists and captions. Keep it
+    // scoped to the player and avoid extra graphics layers when Reduce Blur is on
+    // or a full-screen music video is the backdrop.
+    val chrome = mobileTextChrome && !reduceBlur && !videoMode
+    val reducePlayerMotion by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    CompositionLocalProvider(
+        LocalPlayerTint provides playerTint,
+        LocalPlayerChrome provides chrome,
+        LocalChromeSoftened provides (landscape && playerBackdropTheme != PlayerTheme.SIMPLE && !spotifyCanvasPresentation),
+        LocalPlayerTransportMotionActive provides (!dockMoving && !queueDragging),
+        LocalPlayerReduceMotion provides reducePlayerMotion,
+        LocalPlayerGlass provides if (mobileTextChrome) PlayerGlassMaterial(
+            // The landscape backdrop is a dedicated Haze source, never the controls themselves.
+            // Use a flat slab when another overlay already samples it or during a live mix.
+            hazeState = playerHaze.takeIf {
+                chrome && landscape && renderEffectBlurSupported && !mixing && !dockMoving &&
+                    !queueOpen && !lyricsOpen && !lyricsOffsetOpen && !showAudioPipeline &&
+                    !showCast && !showAudioOutput && !showVideoQuality && !showLyricsProviders &&
+                    !showListenTogetherMembers && lyricsShare == null
+            },
+        ) else null,
+    ) {
+        val landscapeTrackHeader: @Composable (Boolean, Boolean) -> Unit = { compact, active ->
+            LandscapeTrackHeader(
+                compact = compact,
+                song = song,
+                caption = if (hideSongStatus) null else playbackOriginText(song, playedBy),
+                onOpenCaption = openPlaybackOrigin,
+                onOpenAlbum = onOpenAlbum,
+                onOpenArtist = onOpenArtist,
+                active = active,
+                reduceMotion = reducePlayerMotion,
+                actions = {
+                    LandscapeTrackActions(song, signedIn, likeStatus, showRevertCue, onToggleLike, onOpenMenu)
+                },
+            )
+        }
+        val landscapeLyricsPane: @Composable () -> Unit = {
             LandscapeLyricsPane(
+                revealControlsOnHover = PlayerPlatform.host.musicVideoFullscreen != null,
+                controlsPinned = showLyricsProviders,
+                reduceMotion = reducePlayerMotion,
                 hasLyrics = lyricsTranslation.displayedLyrics.isNotEmpty(),
                 placeholder = if (lyricsUnavailable) {
                     stringResource(Res.string.lyrics_not_available)
@@ -1838,6 +1924,7 @@ fun NowPlayingScreen(
                         onPickLine = lyricPicker.pick,
                         onTogglePick = lyricPicker.toggle,
                         centerFocus = true,
+                        landscapeViewport = PlayerPlatform.host.musicVideoFullscreen != null,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -2003,15 +2090,36 @@ fun NowPlayingScreen(
 
             Box(modifier = modifier.fillMaxSize().then(dockHost)) {
                 LandscapePlayerLayout(
+                    trackKey = song.videoId,
                     pane = when {
                         lyricsOpen -> PlayerPane.Lyrics
                         queueOpen -> PlayerPane.Queue
                         else -> PlayerPane.Main
                     },
                     background = { backgroundModifier ->
-                        // The whole screen is the sheets' frost source: there is
-                        // no full-bleed banner here to be it instead.
-                        fullArtworkBlurContent(backgroundModifier.hazeSource(playerHaze))
+                        // On desktop the expanded player is usually landscape. Give
+                        // each theme its own backdrop, using the existing cached
+                        // low-resolution CPU blur for Simple (and the Default fallback).
+                        val backdropModifier = backgroundModifier.hazeSource(playerHaze)
+                        Box(backdropModifier) {
+                            when (playerBackdropTheme) {
+                                PlayerTheme.DEFAULT ->
+                                    if (artMesh != null) {
+                                        ArtworkMeshBackdrop(
+                                            mesh = artMesh,
+                                            seam = 0.dp,
+                                            modifier = Modifier.matchParentSize(),
+                                        )
+                                    } else fullArtworkBlurContent(Modifier.matchParentSize())
+                                PlayerTheme.LEGACY -> MeshGradientBackground(
+                                    palette = rememberArtworkColors(remoteArt, canvasFrame),
+                                    trackKey = song.videoId,
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                                PlayerTheme.SIMPLE -> fullArtworkBlurContent(Modifier.matchParentSize())
+                            }
+                            PlayerPlatform.host.AutoMixAmbient(song, playerBackdropTheme, Modifier.matchParentSize())
+                        }
                     },
                     artwork = { artworkModifier ->
                         LandscapeArtwork(
@@ -2021,7 +2129,8 @@ fun NowPlayingScreen(
                             canvas = canvas,
                             canvasRendered = canvasRendered,
                             isPlaying = isPlaying,
-                            onCanvasRenderedChange = { canvasRendered = it },
+                            onCanvasRenderedChange = onCanvasRenderedChange,
+                            playbackIdentity = song.videoId,
                             // A clip decoding behind a player on its way to the
                             // bar is work nobody sees — see [dockMoving].
                             pausedForTransition = dockMoving,
@@ -2029,6 +2138,9 @@ fun NowPlayingScreen(
                             // Let go of on the way to the mini player, whose
                             // cover sits flat in its bar.
                             shadowFraction = dockT,
+                            artworkOverlay = {
+                                if (!dockMoving) PlayerPlatform.host.AutoMixArtwork(song, canvasRendered, Modifier.matchParentSize())
+                            },
                             modifier = artworkModifier
                                 .then(
                                     if (dock != null) {
@@ -2072,56 +2184,45 @@ fun NowPlayingScreen(
                                 // With a panel up the sleeve is the way back to
                                 // the player, as the portrait thumbnail is.
                                 .clickable(
-                                    enabled = true,
+                                    enabled = panelOpen,
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
                                 ) {
-                                    // Fork: on the main screen a tap on the sleeve is play/pause.
-                                    // Fork: always play/pause, with lyrics or the queue up as well.
-                                    onPlayPause()
-                                    return@clickable
                                     queueOpen = false
                                     closeLyrics()
                                 },
                         ) {
                             // The stats belong to the player, not to the sleeve, so
                             // they leave it along with the rest of the player.
-                            SleeveNerdStats(
-                                song = song,
+                            Column(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .padding(horizontal = 10.dp, vertical = 8.dp)
                                     // Faded with the player rather than flown with
                                     // the sleeve: the cover in the bar has none.
                                     .graphicsLayer { alpha = if (panelOpen) 0f else dockFade() },
-                            )
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                SleeveNerdStats(song)
+                                if (showBestPart && !panelOpen && !docking()) {
+                                    BestPartButton(onClick = seekBestPart)
+                                }
+                            }
                         }
                     },
                     actions = playerActions,
+                    header = landscapeTrackHeader,
                     mainPane = { compact ->
                         LandscapeMainPane(
                             compact = compact,
-                            caption = if (hideSongStatus) null else playbackOriginText(song, playedBy),
-                            onOpenCaption = openPlaybackOrigin,
-                            credits = {
-                                LandscapeCredits(
-                                    song = song,
-                                    signedIn = signedIn,
-                                    likeStatus = likeStatus,
-                                    showRevertCue = showRevertCue,
-                                    onToggleLike = onToggleLike,
-                                    onOpenMenu = onOpenMenu,
-                                    onOpenAlbum = onOpenAlbum,
-                                    onOpenArtist = onOpenArtist,
-                                )
-                            },
                             lyricStrip = if (syncedLyricsEnabled) {
                                 {
                                     CurrentLyricStrip(
                                         lines = lyricsTranslation.displayedLyrics,
                                         trackKey = song.videoId,
                                         playhead = lyricsPlayhead,
-                                        isPlaying = isPlaying && position.advancing,
+                                        isPlaying = isPlaying && position.advancing && !panelOpen,
                                         durationMs = durationMs,
                                         lyricsUnavailable = lyricsUnavailable,
                                         loadingText = lyricsLoadingText,
@@ -2178,27 +2279,7 @@ fun NowPlayingScreen(
                             },
                         )
                     },
-                    dock = {
-                        Column(Modifier.fillMaxWidth()) {
-                            PlayerScrubber(
-                                shown = shown,
-                                durationMs = durationMs,
-                                loading = versionAligning || audioVersionSwitching,
-                                mixing = mixing && !scrub.scrubbing,
-                                transitionWindow = null,
-                                onScrub = onScrub,
-                                onScrubFinished = onScrubFinished,
-                            ) {}
-                            if (!hideVolumeBar) {
-                                VolumeRow(
-                                    value = { volume.level.value },
-                                    onValueChange = onVolumeChange,
-                                    onValueChangeFinished = onVolumeChangeFinished,
-                                )
-                            }
-                        }
-                    },
-                    lyricsPane = videoLyricsPane,
+                    lyricsPane = landscapeLyricsPane,
                     queuePane = {
                         InlineQueue(
                             queue = queue,
@@ -2242,11 +2323,12 @@ fun NowPlayingScreen(
                 // Legacy mesh is the whole backdrop on every page, so the lyrics and
                 // queue panels must not crossfade the blurred artwork over it.
                 val legacyMeshBackdrop = !tabletArtworkBackdrop && !spotifyCanvasPresentation &&
-                    legacyMesh && !canvasFirstPortrait
+                    playerBackdropTheme == PlayerTheme.LEGACY && !canvasFirstPortrait
                 val fullArtworkBackdropAlpha by animateFloatAsState(
                     targetValue = if (
                         !legacyMeshBackdrop &&
-                        (tabletArtworkBackdrop || lyricsOpen || queueOpen || !heroMode) &&
+                        (tabletArtworkBackdrop || playerBackdropTheme == PlayerTheme.SIMPLE ||
+                            lyricsOpen || queueOpen || !heroMode) &&
                         (tabletArtworkBackdrop || fullArtworkBlurImage != null)
                     ) 1f else 0f,
                     animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
@@ -2265,7 +2347,8 @@ fun NowPlayingScreen(
                         trackKey = song.videoId,
                         modifier = Modifier.graphicsLayer { alpha = 1f - fullArtworkBackdropAlpha },
                     )
-                } else if (!tabletArtworkBackdrop && !spotifyCanvasPresentation) {
+                } else if (playerBackdropTheme == PlayerTheme.DEFAULT &&
+                    !tabletArtworkBackdrop && !spotifyCanvasPresentation) {
                     ArtworkMeshBackdrop(
                         mesh = artMesh,
                         seam = if (canvasFirstPortrait) renderedCanvasBottom else if (heroMode) heroHeight else 0.dp,
@@ -2277,11 +2360,16 @@ fun NowPlayingScreen(
                     Modifier.graphicsLayer { alpha = fullArtworkBackdropAlpha },
                 )
 
+                if (!videoMode && !dockMoving) {
+                    PlayerPlatform.host.AutoMixAmbient(song, playerBackdropTheme, Modifier.fillMaxSize())
+                }
+
                 // Mount once, behind the controls. A known portrait aspect changes the
                 // invisible view to full-player bounds before its first frame is shown.
                 if (heroMode && heroHeight > 0.dp) {
                     heroClipMounted?.let { clip ->
                         CanvasArtworkPlayer(
+                            playbackIdentity = song.videoId,
                             canvas = clip,
                             isPlaying = isPlaying,
                             // Paused for the whole collapse into the queue/lyrics panel
@@ -2313,9 +2401,10 @@ fun NowPlayingScreen(
                             // TextureView doesn't reliably take the fade from a
                             // Compose layer around it.
                             presentationAlpha = { (1f - 2f * p()).coerceIn(0f, 1f) * dockFade() },
-                            onRenderedChanged = { canvasRendered = it },
+                            onRenderedChanged = onCanvasRenderedChange,
                             onFrameCaptured = {
-                                if (!clipFullscreen && !tabletArtworkBackdrop &&
+                                if (playerBackdropTheme != PlayerTheme.SIMPLE &&
+                                    !clipFullscreen && !tabletArtworkBackdrop &&
                                     !lyricsOpen && !queueOpen && !queueDragging
                                 ) canvasFrame = it
                             },
@@ -2588,7 +2677,14 @@ fun NowPlayingScreen(
                                 .graphicsLayer { alpha = spotifyChromeAlpha }
                                 .shadow(2.dp, RoundedCornerShape(3.dp), clip = false)
                                 .clip(RoundedCornerShape(3.dp))
-                                .background(LocalPlayerTint.current.copy(alpha = 0.70f)),
+                                .additiveChrome(LocalPlayerChrome.current)
+                                .background(
+                                    if (mobileTextChrome) {
+                                        Color.White.copy(alpha = DESKTOP_PLAYER_HANDLE_ALPHA)
+                                    } else {
+                                        playerSecondaryColor(0.70f)
+                                    },
+                                ),
                         )
                         // [p] is the shared album-to-panel transition. Keeping this in
                         // composition until its final frame gives the caption a real
@@ -3274,6 +3370,7 @@ fun NowPlayingScreen(
                             if (!heroMode && canvas != null) {
                                 WhileShown({ !collapsePastHalf }) {
                                     CanvasArtworkPlayer(
+                                        playbackIdentity = song.videoId,
                                         canvas = canvas,
                                         isPlaying = isPlaying,
                                         // The panels first: a collapse the tap asked
@@ -3281,7 +3378,7 @@ fun NowPlayingScreen(
                                         // asks after its first frame of movement.
                                         pausedForTransition = lyricsOpen || queueOpen || queueDragging ||
                                             collapseStarted || dockMoving,
-                                        onRenderedChanged = { canvasRendered = it },
+                                        onRenderedChanged = onCanvasRenderedChange,
                                         onFrameCaptured = {
                                             if (!tabletArtworkBackdrop && !lyricsOpen && !queueOpen) {
                                                 canvasFrame = it
@@ -3293,6 +3390,9 @@ fun NowPlayingScreen(
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
+                            }
+                            if (!dockMoving && !collapsePastHalf) {
+                                PlayerPlatform.host.AutoMixArtwork(song, canvasRendered, Modifier.matchParentSize())
                             }
                         }
 
@@ -3351,15 +3451,21 @@ fun NowPlayingScreen(
                             // fade away with Spotify's lower control deck rather than
                             // following the compact credits to the bottom edge.
                             WhileShown({ !collapsePastHalf }) {
-                                SleeveNerdStats(
-                                    song = song,
+                                Column(
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .padding(horizontal = 10.dp, vertical = 8.dp)
                                         .graphicsLayer {
                                             alpha = (1f - p() * 2f) * spotifyChromeAlpha
                                         },
-                                )
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    SleeveNerdStats(song)
+                                    if (showBestPart && !videoMode && !queueOpen && !lyricsOpen && !docking()) {
+                                        BestPartButton(onClick = seekBestPart)
+                                    }
+                                }
                             }
                         }
 
@@ -3376,7 +3482,7 @@ fun NowPlayingScreen(
                             WhileShown({ !collapsePastHalf && !docking() }) {
                                 val videoAspect by PlayerPlatform.host.musicVideoAspect
                                     .collectAsStateWithLifecycle()
-                                val aspect = videoAspect.coerceIn(1f, 2.4f)
+                                val aspect = if (com.music.bitchord.ui.components.VideoThumbnails.square) 1f else videoAspect.coerceIn(1f, 2.4f)
                                 Box(
                                     modifier = Modifier
                                         .offset {
@@ -3538,11 +3644,12 @@ fun NowPlayingScreen(
                                 // it.
                                 Crossfade(
                                     targetState = song.title to song.artist,
+                                    modifier = Modifier.additiveChrome(LocalPlayerChrome.current),
                                     animationSpec = tween(durationMillis = 300),
                                     label = "playerCredits",
                                 ) {
                                     val scrolling = scrolls()
-                                    val artistColor = LocalPlayerTint.current.copy(alpha = 0.55f)
+                                    val artistColor = playerSecondaryColor(0.55f)
                                     Column {
                                         MarqueeText(
                                             text = song.title,
@@ -3584,65 +3691,67 @@ fun NowPlayingScreen(
                                 }
                             }
                             Spacer(Modifier.width(10.dp))
-                            // Beside the credits rather than down in the toggle row:
-                            // liking is about *this song*, and the row below is about
-                            // how the queue plays. Guests get nothing to tap, since
-                            // there's no account to record it against — except on a
-                            // local file or a finished download, whose star is the
-                            // device's own Liked playlist and needs no account.
-                            if (signedIn || song.localUri != null) {
-                                val liked = likeStatus == LikeStatus.LIKE
+                            GlassDiscPair {
+                                // Beside the credits rather than down in the toggle row:
+                                // liking is about *this song*, and the row below is about
+                                // how the queue plays. Guests get nothing to tap, since
+                                // there's no account to record it against — except on a
+                                // local file or a finished download, whose star is the
+                                // device's own Liked playlist and needs no account.
+                                if (signedIn || song.localUri != null) {
+                                    val liked = likeStatus == LikeStatus.LIKE
+                                    CircleGlyph(
+                                        icon = if (liked) BitChordIcons.StarFilled else BitChordIcons.Star,
+                                        contentDescription = stringResource(
+                                            if (liked) Res.string.remove_from_liked else Res.string.like,
+                                        ),
+                                        onClick = onToggleLike,
+                                        active = liked,
+                                        haptic = if (liked) Haptic.ToggleOff else Haptic.ToggleOn,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                // While the lyrics are up the menu glyph becomes the share
+                                // entry: the same pick mode a long-press on a line opens,
+                                // only on phones where a card can actually be made. While
+                                // picking it is the way back out again — the bar below
+                                // already holds Share.
+                                // Only once the sleeve has fully collapsed: the moment it starts
+                                // coming back the glyph is the menu again.
+                                // And only while the half player under the lyrics is tucked
+                                // away: with it up, the screen is the player again and the
+                                // glyph is its menu. A pick in progress keeps its Close
+                                // whichever way the controls are.
+                                val lyricsShareGlyphVisible = lyricsOpen && collapseDone && lyricsShareEnabled &&
+                                    !lyrics.isNullOrEmpty() && (!lyricsControlsOpen || lyricPicker.picking)
                                 CircleGlyph(
-                                    icon = if (liked) BitChordIcons.StarFilled else BitChordIcons.Star,
-                                    contentDescription = stringResource(
-                                        if (liked) Res.string.remove_from_liked else Res.string.like,
-                                    ),
-                                    onClick = onToggleLike,
-                                    active = liked,
-                                    haptic = if (liked) Haptic.ToggleOff else Haptic.ToggleOn,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                            }
-                            // While the lyrics are up the menu glyph becomes the share
-                            // entry: the same pick mode a long-press on a line opens,
-                            // only on phones where a card can actually be made. While
-                            // picking it is the way back out again — the bar below
-                            // already holds Share.
-                            // Only once the sleeve has fully collapsed: the moment it starts
-                            // coming back the glyph is the menu again.
-                            // And only while the half player under the lyrics is tucked
-                            // away: with it up, the screen is the player again and the
-                            // glyph is its menu. A pick in progress keeps its Close
-                            // whichever way the controls are.
-                            val lyricsShareGlyphVisible = lyricsOpen && collapseDone && lyricsShareEnabled &&
-                                !lyrics.isNullOrEmpty() && (!lyricsControlsOpen || lyricPicker.picking)
-                            CircleGlyph(
-                                icon = when {
-                                    showRevertCue -> Icons.AutoMirrored.Rounded.Undo
-                                    lyricsShareGlyphVisible && lyricPicker.picking -> Icons.Rounded.Close
-                                    lyricsShareGlyphVisible -> Icons.Rounded.IosShare
-                                    else -> Icons.Rounded.MoreHoriz
-                                },
-                                contentDescription = stringResource(
-                                    when {
-                                        showRevertCue -> Res.string.more
-                                        lyricsShareGlyphVisible && lyricPicker.picking -> Res.string.cancel
-                                        lyricsShareGlyphVisible -> Res.string.share
-                                        else -> Res.string.more
+                                    icon = when {
+                                        showRevertCue -> Icons.AutoMirrored.Rounded.Undo
+                                        lyricsShareGlyphVisible && lyricPicker.picking -> Icons.Rounded.Close
+                                        lyricsShareGlyphVisible -> Icons.Rounded.IosShare
+                                        else -> Icons.Rounded.MoreHoriz
                                     },
-                                ),
-                                onClick = when {
-                                    showRevertCue -> onOpenMenu
-                                    lyricsShareGlyphVisible && lyricPicker.picking -> lyricPicker.cancel
-                                    lyricsShareGlyphVisible -> lyricPicker.beginPicking
-                                    else -> onOpenMenu
-                                },
-                                haptic = if (lyricsShareGlyphVisible && !showRevertCue) {
-                                    Haptic.Select
-                                } else {
-                                    Haptic.Tap
-                                },
-                            )
+                                    contentDescription = stringResource(
+                                        when {
+                                            showRevertCue -> Res.string.more
+                                            lyricsShareGlyphVisible && lyricPicker.picking -> Res.string.cancel
+                                            lyricsShareGlyphVisible -> Res.string.share
+                                            else -> Res.string.more
+                                        },
+                                    ),
+                                    onClick = when {
+                                        showRevertCue -> onOpenMenu
+                                        lyricsShareGlyphVisible && lyricPicker.picking -> lyricPicker.cancel
+                                        lyricsShareGlyphVisible -> lyricPicker.beginPicking
+                                        else -> onOpenMenu
+                                    },
+                                    haptic = if (lyricsShareGlyphVisible && !showRevertCue) {
+                                        Haptic.Select
+                                    } else {
+                                        Haptic.Tap
+                                    },
+                                )
+                            }
                         }
 
                         // [lyricsOpen] asked first: a close has already hidden the
