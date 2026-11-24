@@ -1,5 +1,11 @@
 package com.music.bitchord.ui.player
 
+<<<<<<< ours
+=======
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.union
+>>>>>>> theirs
 import com.music.bitchord.ui.components.ExplicitBadge
 
 import com.music.bitchord.sharedui.resources.*
@@ -133,6 +139,8 @@ internal fun LandscapePlayerLayout(
     mainPane: @Composable (compact: Boolean) -> Unit,
     lyricsPane: @Composable () -> Unit,
     queuePane: @Composable () -> Unit,
+    /** Fork: time and volume kept under the sleeve while lyrics or the queue are up. */
+    dock: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier.fillMaxSize()) {
@@ -167,7 +175,98 @@ internal fun LandscapePlayerLayout(
                         top = LANDSCAPE_HANDLE_STRIP,
                         bottom = if (compact) 8.dp else 20.dp,
                     ),
+<<<<<<< ours
             )
+=======
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(horizontal = gutter),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // The sleeve is square and takes whichever of the two axes
+                    // runs out first once the row below has had its height —
+                    // the column's width on a big tablet, the height on
+                    // anything shorter. Measured here rather than estimated,
+                    // so the row under it can never be pushed off the bottom.
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        artwork(Modifier.size(minOf(maxWidth, maxHeight)))
+                    }
+                    AnimatedContent(
+                        targetState = dock != null && pane != PlayerPane.Main,
+                        modifier = Modifier.fillMaxWidth(),
+                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
+                        label = "landscapeDock",
+                    ) { show ->
+                        if (show && dock != null) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Spacer(Modifier.height(if (compact) 4.dp else 12.dp))
+                                dock()
+                            }
+                        } else {
+                            Spacer(Modifier.height(0.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(if (compact) 12.dp else 24.dp))
+                    actions()
+                }
+
+                AnimatedContent(
+                    targetState = pane,
+                    transitionSpec = {
+                        fadeIn(
+                            tween(
+                                LANDSCAPE_PANE_FADE_IN_MS,
+                                delayMillis = LANDSCAPE_PANE_FADE_IN_DELAY_MS,
+                            ),
+                        ) togetherWith fadeOut(tween(LANDSCAPE_PANE_FADE_OUT_MS))
+                    },
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(vertical = if (!drawerFollowsListScroll && pane == PlayerPane.Lyrics) 64.dp else 0.dp),
+                    label = "landscapePane",
+                ) { shown ->
+                    when (shown) {
+                        PlayerPane.Main -> Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = gutter),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            mainPane(compact)
+                        }
+                        // The lyric sheet and the queue both reach back across
+                        // [PLAYER_GUTTER] on their own (see
+                        // [bleedHorizontally]), so that is the padding they
+                        // get: their scroll areas then run exactly to the
+                        // column's edges.
+                        PlayerPane.Lyrics -> Box(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = PLAYER_GUTTER),
+                        ) {
+                            lyricsPane()
+                        }
+                        PlayerPane.Queue -> Box(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = PLAYER_GUTTER),
+                        ) {
+                            queuePane()
+                        }
+                    }
+                }
+            }
+>>>>>>> theirs
 
             // The sheet closes from a downward drag anywhere nothing else
             // claims, as it does in portrait; this is only the promise.

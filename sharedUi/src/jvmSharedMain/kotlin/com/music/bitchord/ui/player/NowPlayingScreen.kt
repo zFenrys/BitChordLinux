@@ -2184,10 +2184,14 @@ fun NowPlayingScreen(
                                 // With a panel up the sleeve is the way back to
                                 // the player, as the portrait thumbnail is.
                                 .clickable(
-                                    enabled = panelOpen,
+                                    enabled = true,
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
                                 ) {
+                                    // Fork: on the main screen a tap on the sleeve is play/pause.
+                                    // Fork: always play/pause, with lyrics or the queue up as well.
+                                    onPlayPause()
+                                    return@clickable
                                     queueOpen = false
                                     closeLyrics()
                                 },
@@ -2280,6 +2284,26 @@ fun NowPlayingScreen(
                         )
                     },
                     lyricsPane = landscapeLyricsPane,
+                    dock = {
+                        Column(Modifier.fillMaxWidth()) {
+                            PlayerScrubber(
+                                shown = shown,
+                                durationMs = durationMs,
+                                loading = versionAligning || audioVersionSwitching,
+                                mixing = mixing && !scrub.scrubbing,
+                                transitionWindow = null,
+                                onScrub = onScrub,
+                                onScrubFinished = onScrubFinished,
+                            ) {}
+                            if (!hideVolumeBar) {
+                                VolumeRow(
+                                    value = { volume.level.value },
+                                    onValueChange = onVolumeChange,
+                                    onValueChangeFinished = onVolumeChangeFinished,
+                                )
+                            }
+                        }
+                    },
                     queuePane = {
                         InlineQueue(
                             queue = queue,

@@ -3981,6 +3981,8 @@ internal fun BitChordDesktopApp(
             val homePanelOverlaysFeed = destination == DesktopDestination.LISTEN_NOW &&
                 overlays.settingsPage == null && !overlays.replay && openedArtist == null && openedCollection == null
             DesktopFrame(
+                canGoBack = navHistory.isNotEmpty(),
+                onBack = ::goBack,
                 // The phone's page is black, not the near-black of its cards.
                 containerColor = DesktopBackground,
                 sidebarCollapsed = sidebarCollapsed,
@@ -6645,6 +6647,8 @@ internal fun DesktopFrame(
     sidebarDrawerOpen: Boolean,
     onSidebarCollapsedChange: (Boolean) -> Unit,
     onSidebarDrawerOpenChange: (Boolean) -> Unit,
+    canGoBack: Boolean = false,
+    onBack: () -> Unit = {},
     /**
      * The open page's own colours, painted across the whole window rather than only the content
      * area, so the title bar, top bar and sidebar take their tint from the page they are framing
@@ -6700,6 +6704,19 @@ internal fun DesktopFrame(
                             Column(Modifier.weight(1f).fillMaxHeight()) {
                                 // Only the legacy top player uses compact chrome at narrow widths.
                                 topBar(narrow)
+                                Row(
+                                    Modifier.fillMaxWidth().height(40.dp).padding(start = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    IconButton(onClick = onBack, enabled = canGoBack, modifier = Modifier.size(32.dp)) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.ArrowBack,
+                                            DesktopStrings["back", "Back"],
+                                            tint = if (canGoBack) DesktopForeground else DesktopSecondary.copy(alpha = 0.40f),
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
                                 DesktopPageWithSidePanel(
                                     overlayPanel = homePanelOverlay,
                                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -8827,6 +8844,43 @@ private fun DesktopSettingsScreen(
                         hideVolumeBar,
                         DesktopAppearanceSettings::setHideVolumeBar,
                     )
+                    val notifyEnabled by DesktopNotificationSettings.enabled.collectAsState()
+                    SettingsToggle(
+                        "Track notifications",
+                        "Show a notification when the song changes",
+                        notifyEnabled,
+                        DesktopNotificationSettings::setEnabled,
+                    )
+                    if (notifyEnabled) {
+                        val notifyOnlyUnfocused by DesktopNotificationSettings.onlyWhenUnfocused.collectAsState()
+                        SettingsToggle(
+                            "Only when BitChord is not in front",
+                            "Skip the notification while the window is open and focused",
+                            notifyOnlyUnfocused,
+                            DesktopNotificationSettings::setOnlyWhenUnfocused,
+                        )
+                        val notifyArtist by DesktopNotificationSettings.showArtist.collectAsState()
+                        SettingsToggle(
+                            "Show artist",
+                            "Add the artist under the song title",
+                            notifyArtist,
+                            DesktopNotificationSettings::setShowArtist,
+                        )
+                        val notifyAlbum by DesktopNotificationSettings.showAlbum.collectAsState()
+                        SettingsToggle(
+                            "Show album",
+                            "Add the album name, when the song has one",
+                            notifyAlbum,
+                            DesktopNotificationSettings::setShowAlbum,
+                        )
+                        val notifyCover by DesktopNotificationSettings.showCover.collectAsState()
+                        SettingsToggle(
+                            "Show cover",
+                            "Add the album art to the notification",
+                            notifyCover,
+                            DesktopNotificationSettings::setShowCover,
+                        )
+                    }
                 }
             }
             if (section == DesktopSettingsSection.AUDIO_QUALITY) item {
