@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 cd "$(dirname "$0")"
-export JAVA_HOME=/usr/lib/jvm/temurin-21-jdk
+export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/temurin-21-jdk}"
 STATE=".build-state"
 LAST_VERSION="1.9.1"; LAST_BUILD=33
 [ -f "$STATE" ] && read -r LAST_VERSION LAST_BUILD < "$STATE"
@@ -13,7 +13,7 @@ else
   echo "Last version '$LAST_VERSION' is not X.Y.Z: pass the version explicitly." >&2
   exit 1
 fi
-PACKAGE_BUILD=$(( LAST_BUILD + 1 ))
+PACKAGE_BUILD="${PACKAGE_BUILD:-$(( LAST_BUILD + 1 ))}"
 export LISTEN_TOGETHER_SERVER="${LISTEN_TOGETHER_SERVER:-https://bitchord-listen-together.onrender.com}"
 
 if [ ! -x appimagetool.AppImage ]; then

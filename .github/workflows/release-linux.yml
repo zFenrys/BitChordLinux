@@ -1,0 +1,120 @@
+name: Release Linux
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - ".github/**"
+      - "LICENSE"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Force a version (e.g. 1.10.3). Leave empty for the next one."
+        required: false
+        type: string
+      publish:
+        description: "Publish the release. Off = build only, files kept for 3 days."
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-linux
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip release]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Work out the next version
+        id: v
+        env:
+          FORCED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          LAST=$(git tag -l | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+          if [ -n "${FORCED:-}" ]; then
+            NEXT="${FORCED#v}"
+          else
+            BASE=$(tr -d '[:space:]' < .release-base)
+            if [ -n "$LAST" ]; then
+              V="${LAST#v}"
+              CAND="${V%.*}.$(( ${V##*.} + 1 ))"
+            else
+              CAND="$BASE"
+            fi
+            NEXT=$(printf '%s\n%s\n' "$BASE" "$CAND" | sort -V | tail -1)
+          fi
+          [[ "$NEXT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Bad version '$NEXT'"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/v$NEXT" > /dev/null; then
+            echo "Tag v$NEXT already exists"; exit 1
+          fi
+          echo "Next version: $NEXT (last tag: ${LAST:-none})"
+          echo "value=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "last=$LAST" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Packaging tools
+        run: sudo apt-get update && sudo apt-get install -y rpm fakeroot cmake build-essential
+
+      - name: Build rpm and AppImage
+        env:
+          VERSION: ${{ steps.v.outputs.value }}
+          RUN: ${{ github.run_number }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          set -euo pipefail
+          export PACKAGE_BUILD=$(( 1000 + RUN ))
+          ./build-linux.sh "$VERSION"
+          cd dist
+          mv bitchord-*.rpm "BitChord-$VERSION-linux-x86_64.rpm"
+          test -f "BitChord-$VERSION-linux-x86_64.AppImage"
+          sha256sum "BitChord-$VERSION-linux-x86_64.AppImage" "BitChord-$VERSION-linux-x86_64.rpm" > SHA256SUMS
+          ls -lh
+
+      - name: Publish the release
+        if: ${{ github.event_name == 'push' || inputs.publish }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.value }}
+          PREV: ${{ steps.v.outputs.last }}
+        run: |
+          set -euo pipefail
+          {
+            echo '- `.rpm` for Fedora / rpm-based distros'
+            echo '- `.AppImage` for any other distro'
+            echo
+            echo 'Based on [BitChord](https://github.com/kushagrasinghx/BitChord) and [BitChord Desktop — Revived](https://github.com/Bntagaaa/BitChord-Desktop-Revived).'
+            if [ -n "$PREV" ]; then
+              echo
+              echo "**Full changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...v${VERSION}"
+            fi
+          } > notes.md
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "BitChord Linux v$VERSION" --notes-file notes.md \
+            "dist/BitChord-$VERSION-linux-x86_64.AppImage" \
+            "dist/BitChord-$VERSION-linux-x86_64.rpm" \
+            dist/SHA256SUMS
+
+      - name: Keep the files (test runs)
+        if: ${{ github.event_name != 'push' && !inputs.publish }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bitchord-linux-${{ steps.v.outputs.value }}
+          path: dist/*
+          retention-days: 3
