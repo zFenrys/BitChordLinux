@@ -36,7 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import com.music.bitchord.ui.components.RetryableAsyncImage
 import com.music.bitchord.data.model.HEADER_ART_PX
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.KeyedMix
@@ -104,17 +104,18 @@ fun MixesScreen(
         ) {
             if (title != null) {
                 item(key = "title") {
+                    val compactHeadings = LocalDesktopCompactHeadings.current
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.displayLarge,
+                        style = if (compactHeadings) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge,
                         color = MaterialTheme.colorScheme.onBackground,
                         // Explore's exact spacing, so the heading stays put when
                         // switching between the tabs that carry one.
                         modifier = Modifier.padding(
                             start = PAGE_GUTTER,
                             end = PAGE_GUTTER,
-                            top = 8.dp,
-                            bottom = 14.dp,
+                            top = if (LocalDesktopIntegratedTitleBar.current) 0.dp else 8.dp,
+                            bottom = if (compactHeadings) 8.dp else 14.dp,
                         ),
                     )
                 }
@@ -231,8 +232,9 @@ private fun StationTile(
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
             .contextClick(onLongPress),
     ) {
-        AsyncImage(
-            model = item.thumbnailUrl.artworkAt(TILE_BLUR_ART_PX),
+        RetryableAsyncImage(
+            url = item.thumbnailUrl.artworkAt(TILE_BLUR_ART_PX),
+            fallbackUrl = item.thumbnailUrl,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -332,8 +334,9 @@ private fun FeatureCard(
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
             .contextClick(onLongPress),
     ) {
-        AsyncImage(
-            model = item.thumbnailUrl.artworkAt(HEADER_ART_PX),
+        RetryableAsyncImage(
+            url = item.thumbnailUrl.artworkAt(HEADER_ART_PX),
+            fallbackUrl = item.thumbnailUrl,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier

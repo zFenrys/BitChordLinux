@@ -77,9 +77,13 @@ internal fun DesktopBackgroundPlaybackHost(
     LaunchedEffect(service) {
         service.engine.state.collect { state ->
             service.pipPlayback.value = state
-            service.position.report(state.positionMs, state.positionSampledAtNanos)
-            service.position.seeks = state.seeks
-            service.position.advancing = !state.awaitingAudio
+            service.position.report(
+                positionMs = state.positionMs,
+                sampledAtNanos = state.positionSampledAtNanos,
+                isPlaying = state.isPlaying,
+                seekIdentity = state.seeks,
+                advancing = !state.awaitingAudio,
+            )
             DesktopPlayerHost.videoClock.value = state
         }
     }
@@ -133,6 +137,12 @@ internal fun DesktopBackgroundPlaybackHost(
             ?: playback.song?.let { "${it.title} — ${it.artist}" }
         tray.update(title, playback.isPlaying)
         DesktopTrayMenu.publish(title, playback.isPlaying)
+    }
+    // Fork: a "now playing" notification when the track changes while the window is out of sight.
+    val playingNow = androidx.compose.runtime.rememberUpdatedState(playback.isPlaying)
+    LaunchedEffect(playback.song?.videoId) {
+        val song = service.selectedSong.value ?: return@LaunchedEffect
+        DesktopTrackNotifier.onTrackChanged(song) { playingNow.value }
     }
 
     DisposableEffect(service, pipHost) {

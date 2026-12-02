@@ -1,11 +1,7 @@
 package com.music.bitchord.ui.player
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.layout.fillMaxHeight
+import com.music.bitchord.ui.icons.SfStyleIcons
+
 import com.music.bitchord.ui.components.ExplicitBadge
 
 import com.music.bitchord.sharedui.resources.*
@@ -32,9 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -57,6 +50,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
@@ -101,7 +95,7 @@ internal val LANDSCAPE_ART_CORNER = 10.dp
 private val LandscapeArtShape = RoundedCornerShape(LANDSCAPE_ART_CORNER)
 
 /** Room above the landscape columns for the sheet's drag handle. */
-private val LANDSCAPE_HANDLE_STRIP = 24.dp
+internal val LANDSCAPE_HANDLE_STRIP = 24.dp
 
 /**
  * The player in a landscape window — a tablet, or a phone on its side. See
@@ -125,23 +119,10 @@ private val LANDSCAPE_HANDLE_STRIP = 24.dp
  * three while its backdrop still runs underneath them.
  */
 @Composable
-internal fun LandscapePlayerLayout(
-    pane: PlayerPane,
-    trackKey: String,
+internal fun LandscapePlayerShell(
     background: @Composable (Modifier) -> Unit,
-    /** The sleeve; handed a modifier that already fixes its square size. */
-    artwork: @Composable (Modifier) -> Unit,
-    /** The row under the sleeve, emitted into its column. */
-    actions: @Composable () -> Unit,
-    /** Kept mounted across pane switches; its text moves independently of the controls. */
-    header: @Composable (compact: Boolean, active: Boolean) -> Unit,
-    /** Credits and transport. [compact] is a phone-height window. */
-    mainPane: @Composable (compact: Boolean) -> Unit,
-    lyricsPane: @Composable () -> Unit,
-    queuePane: @Composable () -> Unit,
-    /** Fork: time and volume kept under the sleeve while lyrics or the queue are up. */
-    dock: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
+    content: @Composable (compact: Boolean, gutter: Dp, reduceMotion: Boolean, containerModifier: Modifier) -> Unit,
 ) {
     Box(modifier = modifier.fillMaxSize()) {
         background(Modifier.fillMaxSize())
@@ -155,102 +136,18 @@ internal fun LandscapePlayerLayout(
             val compact = maxHeight < LANDSCAPE_COMPACT_HEIGHT
             val gutter = if (compact) LANDSCAPE_GUTTER_COMPACT else PLAYER_GUTTER
             val reduceMotion by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
-            Row(
-                modifier = Modifier
+            content(
+                compact,
+                gutter,
+                reduceMotion,
+                Modifier
                     .widthIn(max = LANDSCAPE_PLAYER_MAX_WIDTH)
                     .fillMaxSize()
                     .padding(
                         top = LANDSCAPE_HANDLE_STRIP,
                         bottom = if (compact) 8.dp else 20.dp,
                     ),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .padding(horizontal = gutter),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    // The sleeve is square and takes whichever of the two axes
-                    // runs out first once the row below has had its height —
-                    // the column's width on a big tablet, the height on
-                    // anything shorter. Measured here rather than estimated,
-                    // so the row under it can never be pushed off the bottom.
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        artwork(Modifier.size(minOf(maxWidth, maxHeight)))
-                    }
-                    AnimatedContent(
-                        targetState = dock != null && pane != PlayerPane.Main,
-                        modifier = Modifier.fillMaxWidth(),
-                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
-                        label = "landscapeDock",
-                    ) { show ->
-                        if (show && dock != null) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Spacer(Modifier.height(if (compact) 4.dp else 12.dp))
-                                dock()
-                            }
-                        } else {
-                            Spacer(Modifier.height(0.dp))
-                        }
-                    }
-                    Spacer(Modifier.height(if (compact) 12.dp else 24.dp))
-                    actions()
-                }
-
-                AnimatedContent(
-                    targetState = pane,
-                    transitionSpec = {
-                        fadeIn(
-                            tween(
-                                LANDSCAPE_PANE_FADE_IN_MS,
-                                delayMillis = LANDSCAPE_PANE_FADE_IN_DELAY_MS,
-                            ),
-                        ) togetherWith fadeOut(tween(LANDSCAPE_PANE_FADE_OUT_MS))
-                    },
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .padding(vertical = if (!drawerFollowsListScroll && pane == PlayerPane.Lyrics) 64.dp else 0.dp),
-                    label = "landscapePane",
-                ) { shown ->
-                    when (shown) {
-                        PlayerPane.Main -> Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = gutter),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            mainPane(compact)
-                        }
-                        // The lyric sheet and the queue both reach back across
-                        // [PLAYER_GUTTER] on their own (see
-                        // [bleedHorizontally]), so that is the padding they
-                        // get: their scroll areas then run exactly to the
-                        // column's edges.
-                        PlayerPane.Lyrics -> Box(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = PLAYER_GUTTER),
-                        ) {
-                            lyricsPane()
-                        }
-                        PlayerPane.Queue -> Box(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = PLAYER_GUTTER),
-                        ) {
-                            queuePane()
-                        }
-                    }
-                }
-            }
+            )
 
             // The sheet closes from a downward drag anywhere nothing else
             // claims, as it does in portrait; this is only the promise.
@@ -271,6 +168,42 @@ internal fun LandscapePlayerLayout(
                     ),
             )
         }
+    }
+}
+
+@Composable
+internal fun LandscapePlayerLayout(
+    pane: PlayerPane,
+    trackKey: String,
+    background: @Composable (Modifier) -> Unit,
+    /** The sleeve; handed a modifier that already fixes its square size. */
+    artwork: @Composable (Modifier) -> Unit,
+    /** The row under the sleeve, emitted into its column. */
+    actions: @Composable () -> Unit,
+    /** Kept mounted across pane switches; its text moves independently of the controls. */
+    header: @Composable (compact: Boolean, active: Boolean) -> Unit,
+    /** Credits and transport. [compact] is a phone-height window. */
+    mainPane: @Composable (compact: Boolean) -> Unit,
+    lyricsPane: @Composable () -> Unit,
+    queuePane: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LandscapePlayerShell(background = background, modifier = modifier) { compact, gutter, reduceMotion, containerModifier ->
+        LandscapePlayerColumns(
+            pane = pane,
+            trackKey = trackKey,
+            compact = compact,
+            gutter = gutter,
+            reduceMotion = reduceMotion,
+            artwork = artwork,
+            actions = actions,
+            header = { active -> header(compact, active) },
+            mainPane = { mainPane(compact) },
+            lyricsPane = lyricsPane,
+            queuePane = queuePane,
+            boundLyricsToArtwork = PlayerPlatform.host.musicVideoFullscreen != null,
+            modifier = containerModifier,
+        )
     }
 }
 
@@ -535,39 +468,43 @@ internal fun LandscapeTrackActions(song: Song, signedIn: Boolean, likeStatus: Li
     desktop: Boolean = PlayerPlatform.host.musicVideoFullscreen != null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Spacer(Modifier.width(10.dp))
-        GlassDiscPair {
-            // The desktop keeps a local liked library even without YouTube sign-in.
-            // Keep Android's existing guest behavior; never hide the desktop heart.
-            if (landscapeLikeVisible(
-                    signedIn = signedIn,
-                    localSong = song.localUri != null,
-                    desktop = desktop,
-                )) {
-                val liked = likeStatus == LikeStatus.LIKE
-                CircleGlyph(
-                    // Desktop follows the current mobile star for the Liked
-                    // playlist; retain the fork's old heart on Android.
-                    icon = when {
-                        PlayerPlatform.host.mobileTextChrome && liked -> BitChordIcons.StarFilled
-                        PlayerPlatform.host.mobileTextChrome -> BitChordIcons.Star
-                        liked -> BitChordIcons.HeartFilled
-                        else -> BitChordIcons.Heart
-                    },
-                    contentDescription = stringResource(
-                        if (liked) Res.string.remove_from_liked else Res.string.like,
-                    ),
-                    onClick = onToggleLike,
-                    active = liked,
-                    haptic = if (liked) Haptic.ToggleOff else Haptic.ToggleOn,
-                )
-                Spacer(Modifier.width(8.dp))
-            }
+        // The desktop keeps a local liked library even without YouTube sign-in.
+        // Keep Android's existing guest behavior; never hide the desktop heart.
+        if (landscapeLikeVisible(
+                signedIn = signedIn,
+                localSong = song.localUri != null,
+                desktop = desktop,
+            )) {
+            val liked = likeStatus == LikeStatus.LIKE
             CircleGlyph(
-                icon = if (showRevertCue) Icons.AutoMirrored.Rounded.Undo else Icons.Rounded.MoreHoriz,
-                contentDescription = stringResource(Res.string.more),
-                onClick = onOpenMenu,
+                // Use the supplied bin_star / bin_star_fill vectors on desktop.
+                // Preserve the existing icon selection on other platforms.
+                icon = when {
+                    desktop && liked -> SfStyleIcons.StarFilled
+                    desktop -> SfStyleIcons.Star
+                    PlayerPlatform.host.mobileTextChrome && liked -> BitChordIcons.StarFilled
+                    PlayerPlatform.host.mobileTextChrome -> BitChordIcons.Star
+                    liked -> BitChordIcons.HeartFilled
+                    else -> BitChordIcons.Heart
+                },
+                contentDescription = stringResource(
+                    if (liked) Res.string.remove_from_liked else Res.string.like,
+                ),
+                onClick = onToggleLike,
+                active = liked,
+                haptic = if (liked) Haptic.ToggleOff else Haptic.ToggleOn,
             )
+            Spacer(Modifier.width(8.dp))
         }
+        CircleGlyph(
+            icon = when {
+                showRevertCue -> SfStyleIcons.Undo
+                desktop -> SfStyleIcons.MoreHorizontalRounded
+                else -> SfStyleIcons.MoreHorizontal
+            },
+            contentDescription = stringResource(Res.string.more),
+            onClick = onOpenMenu,
+        )
     }
 }
 
@@ -651,7 +588,3 @@ internal fun LandscapeLyricsPane(
         },
     )
 }
-
-private const val LANDSCAPE_PANE_FADE_IN_MS = 220
-private const val LANDSCAPE_PANE_FADE_IN_DELAY_MS = 90
-private const val LANDSCAPE_PANE_FADE_OUT_MS = 140

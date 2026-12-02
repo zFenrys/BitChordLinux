@@ -12,6 +12,7 @@ import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AudioQuality
 import com.music.bitchord.data.settings.LastPlayerScreen
+import com.music.bitchord.data.settings.PlayerLayout
 import com.music.bitchord.data.settings.PlayerTheme
 import com.music.bitchord.data.settings.SmartAnalysis
 import com.music.bitchord.data.settings.MixBlend
@@ -40,6 +41,9 @@ interface PlayerHost {
 
     /** Enable the current mobile player's white/additive text treatment on desktop only. */
     val mobileTextChrome: Boolean get() = false
+
+    /** Use a desktop rather than phone label for the local/default audio route. */
+    val desktopOutputLabels: Boolean get() = false
 
     /** A Canvas already settled for [song], without a lookup. */
     fun cachedCanvas(song: Song): CanvasArtwork?
@@ -169,6 +173,7 @@ interface PlayerHost {
 private val NoCast = MutableStateFlow(CastUi())
 
 private val DefaultHideStatusBar = MutableStateFlow(false)
+private val DefaultPlayerLayout = MutableStateFlow(PlayerLayout.CLASSIC)
 private val DefaultPlayerTheme = MutableStateFlow(PlayerTheme.DEFAULT)
 private val DefaultVideoAspect = MutableStateFlow(16f / 9f)
 
@@ -281,6 +286,8 @@ interface PlayerSettingsSource {
     val legacyMeshGradient: StateFlow<Boolean>
     /** Desktop's three-way choice; Android's existing legacy switch remains compatible. */
     val playerTheme: StateFlow<PlayerTheme> get() = DefaultPlayerTheme
+    /** Expanded landscape arrangement on desktop. */
+    val playerLayout: StateFlow<PlayerLayout> get() = DefaultPlayerLayout
     val lyricsBlur: StateFlow<Boolean>
     val lyricsOffsetMs: StateFlow<Int>
     val lyricsSourceOrder: StateFlow<List<LyricsSource>>

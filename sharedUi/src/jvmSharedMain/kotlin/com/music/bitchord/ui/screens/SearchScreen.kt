@@ -1,5 +1,9 @@
 package com.music.bitchord.ui.screens
 
+import com.music.bitchord.ui.icons.BitChordIcons
+
+import com.music.bitchord.ui.icons.SfStyleIcons
+
 import com.music.bitchord.ui.components.PlayingAccent
 
 
@@ -54,16 +58,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.NorthWest
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,7 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import coil3.compose.AsyncImage
+import com.music.bitchord.ui.components.RetryableAsyncImage
 import com.music.bitchord.data.model.BrowseItem
 import com.music.bitchord.data.model.BrowseType
 import com.music.bitchord.data.model.ROW_ART_PX
@@ -793,8 +787,9 @@ private fun TopResultCard(
             mode = ArtworkHoverMode.DARKEN_AND_PLAY,
             hovered = hovered,
         ) {
-            AsyncImage(
-                model = song.thumbnailUrl?.artworkAt(ROW_ART_PX),
+            RetryableAsyncImage(
+                url = song.thumbnailUrl?.artworkAt(ROW_ART_PX),
+                fallbackUrl = song.thumbnailUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
@@ -823,7 +818,7 @@ private fun TopResultCard(
         ) {
             IconButton(onClick = onPlaylist) {
                 Icon(
-                    Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    SfStyleIcons.PlaylistAdd,
                     contentDescription = stringResource(Res.string.playlist_action),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -833,7 +828,7 @@ private fun TopResultCard(
                 modifier = Modifier.size(44.dp).clip(CircleShape).background(PlayingAccent),
             ) {
                 Icon(
-                    Icons.Rounded.PlayArrow,
+                    SfStyleIcons.Play,
                     contentDescription = stringResource(Res.string.play),
                     tint = Color.White,
                 )
@@ -909,7 +904,7 @@ private fun SuggestionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            Icons.Rounded.Search,
+            BitChordIcons.Search,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(22.dp),
@@ -935,7 +930,7 @@ private fun SuggestionRow(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    Icons.Rounded.NorthWest,
+                    SfStyleIcons.NorthWest,
                     contentDescription = stringResource(Res.string.recent_search_edit, term),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
@@ -1030,11 +1025,11 @@ private fun TypeaheadSongRow(
             mode = ArtworkHoverMode.DARKEN_AND_PLAY,
             hovered = rowHovered,
         ) {
-            AsyncImage(
-                model = song.artworkAt(ROW_ART_PX),
+            RetryableAsyncImage(
+                url = song.artworkAt(ROW_ART_PX),
+                fallbackUrl = song.thumbnailUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
-
             )
             if (isCurrent && isPlaying) SearchPlayingBars(Modifier.align(Alignment.Center))
         }
@@ -1141,8 +1136,8 @@ private fun RecentSearchEntityRow(
             mode = if (entity.entityType == EntityType.TRACK) ArtworkHoverMode.DARKEN_AND_PLAY else ArtworkHoverMode.DARKEN_ONLY,
             hovered = rowHovered,
         ) {
-            AsyncImage(
-                model = entity.artworkUrl,
+            RetryableAsyncImage(
+                url = entity.artworkUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
             )
@@ -1177,7 +1172,7 @@ private fun RecentSearchEntityRow(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                Icons.Rounded.Close,
+                SfStyleIcons.Close,
                 contentDescription = stringResource(Res.string.recent_search_remove, entity.title),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
@@ -1207,8 +1202,9 @@ private fun BrowseRow(item: BrowseItem, onClick: () -> Unit, onLongPress: (() ->
             mode = ArtworkHoverMode.DARKEN_ONLY,
             hovered = rowHovered,
         ) {
-            AsyncImage(
-                model = item.thumbnailUrl.artworkAt(ROW_ART_PX),
+            RetryableAsyncImage(
+                url = item.thumbnailUrl.artworkAt(ROW_ART_PX),
+                fallbackUrl = item.thumbnailUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
             )
@@ -1267,7 +1263,7 @@ private fun SearchBrowseShelf(
                     },
                     enabled = scrollState.value > 0,
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Scroll $title left")
+                    Icon(SfStyleIcons.ArrowBack, contentDescription = "Scroll $title left")
                 }
                 IconButton(
                     onClick = {
@@ -1277,7 +1273,7 @@ private fun SearchBrowseShelf(
                     },
                     enabled = scrollState.value < scrollState.maxValue,
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Scroll $title right")
+                    Icon(SfStyleIcons.ArrowForward, contentDescription = "Scroll $title right")
                 }
             }
             Row(
@@ -1359,8 +1355,9 @@ private fun SearchBrowseCard(
             mode = ArtworkHoverMode.DARKEN_ONLY,
             hovered = hovered,
         ) {
-            AsyncImage(
-                model = item.thumbnailUrl?.artworkAt(ROW_ART_PX),
+            RetryableAsyncImage(
+                url = item.thumbnailUrl?.artworkAt(ROW_ART_PX),
+                fallbackUrl = item.thumbnailUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
                 contentScale = ContentScale.Crop,

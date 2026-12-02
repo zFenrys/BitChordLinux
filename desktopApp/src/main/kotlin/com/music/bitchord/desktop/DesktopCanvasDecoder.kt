@@ -34,7 +34,8 @@ import org.bytedeco.ffmpeg.global.avutil.av_dict_set
 import org.bytedeco.ffmpeg.global.avutil.av_frame_alloc
 import org.bytedeco.ffmpeg.global.avutil.av_frame_free
 import org.bytedeco.ffmpeg.global.avutil.av_image_fill_arrays
-import org.bytedeco.ffmpeg.global.swscale.SWS_BILINEAR
+import org.bytedeco.ffmpeg.global.swscale.SWS_FAST_BILINEAR
+import org.bytedeco.ffmpeg.global.swscale.SWS_POINT
 import org.bytedeco.ffmpeg.global.swscale.sws_freeContext
 import org.bytedeco.ffmpeg.global.swscale.sws_getContext
 import org.bytedeco.ffmpeg.global.swscale.sws_scale
@@ -60,6 +61,7 @@ internal class DesktopCanvasDecoder(
     private var interrupt: AVIOInterruptCB.Callback_Pointer? = null
     @Volatile private var readDeadline = Long.MAX_VALUE
     private var format: AVFormatContext? = null
+    private var windowedAvio: DesktopWindowedAvio? = null
     private var codec: AVCodecContext? = null
     private var packet: AVPacket? = null
     private var frame: AVFrame? = null
@@ -78,6 +80,9 @@ internal class DesktopCanvasDecoder(
     override var frameTimeMs: Long = 0L
         private set
 
+    override var loopGeneration: Int = 0
+        private set
+
     /** Seconds per frame, from the stream's own rate; used to pace playback. */
     override var frameIntervalMillis: Long = 40L
         private set
@@ -91,14 +96,32 @@ internal class DesktopCanvasDecoder(
 
     override fun open(url: String, headers: Map<String, String>): Result<Unit> = runCatching {
         DesktopAudioDecoder.ensureNetworkReady()
-        val source = if (preferMotionRendition && url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)) {
-            val key = "$maxEdge|$url"
-            val remembered = if (headers.isEmpty()) synchronized(variants) { variants[key] } else null
-            remembered ?: canvasGet(url, headers)?.let { selectContinuedArtistVariant(url, it, maxEdge) }
-                ?.also { if (headers.isEmpty()) synchronized(variants) { variants[key] = it } } ?: url
+        val source = if (isManifest(url) && url.startsWith("file:", ignoreCase = true)) {
+            java.nio.file.Path.of(java.net.URI.create(url)).toString()
         } else url
-        val opened = avformat_alloc_context()
+        val remoteStream = !loopAtEnd &&
+            !isManifest(source) &&
+            (source.startsWith("https://", ignoreCase = true) || source.startsWith("http://", ignoreCase = true))
+        openInternal(source, headers, windowed = remoteStream)
+    }.onFailure { close() }
+
+    private fun openInternal(source: String, headers: Map<String, String>, windowed: Boolean) {
+        val wrapper = if (windowed) {
+            DesktopWindowedAvio(
+                url = source,
+                headers = headers,
+                windowBytes = DesktopWindowedAvio.VIDEO_WINDOW_BYTES,
+                cache = null,
+                cancelled = { owner?.isActive == false || System.nanoTime() >= readDeadline },
+                prefetchNext = true,
+            ).also { windowedAvio = it }
+        } else null
+        val opened = wrapper?.formatContext ?: avformat_alloc_context()
         check(opened != null && !opened.isNull) { "could not allocate a video demuxer" }
+        if (!isManifest(source)) {
+            opened.probesize(262_144L)
+            opened.max_analyze_duration(500_000L)
+        }
         format = opened
         val callback = object : AVIOInterruptCB.Callback_Pointer() {
             override fun call(opaque: Pointer?): Int =
@@ -108,7 +131,7 @@ internal class DesktopCanvasDecoder(
         opened.interrupt_callback().callback(callback)
         readDeadline = System.nanoTime() + IO_TIMEOUT_NANOS
         val options = AVDictionary(null)
-        if (headers.isNotEmpty()) {
+        if (!windowed && headers.isNotEmpty()) {
             av_dict_set(
                 options,
                 "headers",
@@ -116,9 +139,27 @@ internal class DesktopCanvasDecoder(
                 0,
             )
         }
+        val isLocalManifest = isManifest(source) && !source.startsWith("http://", ignoreCase = true) && !source.startsWith("https://", ignoreCase = true)
+        if (isLocalManifest) {
+            av_dict_set(options, "protocol_whitelist", "file,http,https,tcp,tls,crypto,data", 0)
+            av_dict_set(options, "allowed_extensions", "ALL", 0)
+        }
         av_dict_set(options, "rw_timeout", "15000000", 0)
 
-        val status = try { avformat_open_input(opened, source, null, options) } finally { av_dict_free(options) }
+        val openTarget = when {
+            windowed -> null as String?
+            isLocalManifest -> source.replace('\\', '/')
+            else -> source
+        }
+        val status = try {
+            avformat_open_input(opened, openTarget, null, options)
+        } finally { av_dict_free(options) }
+        if (status < 0 && windowed && wrapper?.source?.unsupportedRange == true) {
+            close()
+            readDeadline = System.nanoTime() + IO_TIMEOUT_NANOS
+            return openInternal(source, headers, windowed = false)
+        }
+        if (status < 0) wrapper?.source?.failure?.let { throw it }
         check(status >= 0) { "could not open the clip" }
         format = opened
         check(avformat_find_stream_info(opened, null as AVDictionary?) >= 0) { "no stream info" }
@@ -127,7 +168,7 @@ internal class DesktopCanvasDecoder(
         )
         check(streamIndex >= 0) { "no video stream" }
 
-        if (preferMotionRendition && isManifest(url)) {
+        if (preferMotionRendition && isManifest(source)) {
             // An HLS master lists every rendition as its own stream, and FFmpeg's pick is the largest:
             // a 4K decode for a frame that is scaled down anyway. The smallest that still covers the
             // target is taken instead, and the rest are dropped so their segments are never fetched.
@@ -153,6 +194,14 @@ internal class DesktopCanvasDecoder(
         val context = avcodec_alloc_context3(decoder)
         codec = context
         check(avcodec_parameters_to_context(context, parameters) >= 0) { "bad codec parameters" }
+        if (!loopAtEnd) {
+            context.thread_count(Runtime.getRuntime().availableProcessors().coerceIn(2, 6))
+            context.thread_type(AVCodecContext.FF_THREAD_FRAME or AVCodecContext.FF_THREAD_SLICE)
+        } else if (maxOf(parameters.width(), parameters.height()) > maxEdge) {
+            // Two frame threads parallelize single-slice H.264 >540p clips with minimal buffer RAM.
+            context.thread_count(2)
+            context.thread_type(AVCodecContext.FF_THREAD_FRAME)
+        }
         check(avcodec_open2(context, decoder, null as AVDictionary?) >= 0) { "decoder refused to open" }
 
         sourceWidth = context.width()
@@ -176,10 +225,22 @@ internal class DesktopCanvasDecoder(
         strides = IntPointer(4L)
         packet = av_packet_alloc()
         frame = av_frame_alloc()
-    }.onFailure { close() }
+    }
 
-    /** Decode directly into immutable frame storage owned by Skia. */
-    override fun nextFrame(accept: (Long) -> Boolean): VideoFrame? {
+    override fun nextFrame(accept: (Long) -> Boolean): VideoFrame? =
+        decodeNext(rewindAtEnd = loopAtEnd, accept)?.let(::convertFrame)
+
+    suspend fun nextMotionFrame(
+        rewindAtEnd: Boolean,
+        accept: (Long) -> Boolean,
+        awaitPresentation: suspend () -> Unit,
+    ): VideoFrame? {
+        val decoded = decodeNext(rewindAtEnd, accept) ?: return null
+        awaitPresentation()
+        return convertFrame(decoded)
+    }
+
+    private fun decodeNext(rewindAtEnd: Boolean, accept: (Long) -> Boolean): AVFrame? {
         val container = format ?: return null
         val context = codec ?: return null
         val pkt = packet ?: return null
@@ -191,22 +252,11 @@ internal class DesktopCanvasDecoder(
                 frameTimeMs = if (decoded.best_effort_timestamp() != AV_NOPTS_VALUE) {
                     ((decoded.best_effort_timestamp() - streamStart) * timeBase * 1000).toLong()
                 } else frameTimeMs + frameIntervalMillis
-                if (!accept(frameTimeMs)) continue
-                val converter = scalerFor(decoded.format()) ?: return null
-                val info = checkNotNull(imageInfo)
-                val rowBytes = Math.multiplyExact(width, 4)
-                // swscale implementations may access padding beyond the last pixel.
-                return Data.makeUninitialized(Math.addExact(Math.multiplyExact(rowBytes, height), 64)).use { data ->
-                    destination.pointAt(data.writableData())
-                    val output = checkNotNull(planes)
-                    val lines = checkNotNull(strides)
-                    check(av_image_fill_arrays(output, lines, destination, AV_PIX_FMT_BGRA, width, height, 1) >= 0)
-                    check(sws_scale(converter, decoded.data(), decoded.linesize(), 0, sourceHeight, output, lines) == height)
-                    VideoFrame(width, height, Image.makeRaster(info, data, rowBytes))
-                }
+                if (accept(frameTimeMs)) return decoded
+                continue
             }
             if (draining) {
-                if (looped || !loopAtEnd || !seekTo(0)) return null
+                if (looped || !rewindAtEnd || !seekTo(0)) return null
                 looped = true
                 continue
             }
@@ -220,6 +270,25 @@ internal class DesktopCanvasDecoder(
         }
     }
 
+    /** Convert only the selected frame into immutable storage owned by Skia. */
+    private fun convertFrame(decoded: AVFrame): VideoFrame? {
+        check(decoded.width() == sourceWidth && decoded.height() == sourceHeight) {
+            "motion video changed coded dimensions"
+        }
+        val converter = scalerFor(decoded.format()) ?: return null
+        val info = checkNotNull(imageInfo)
+        val rowBytes = Math.multiplyExact(width, 4)
+        // swscale implementations may access padding beyond the last pixel.
+        return Data.makeUninitialized(Math.addExact(Math.multiplyExact(rowBytes, height), 64)).use { data ->
+            destination.pointAt(data.writableData())
+            val output = checkNotNull(planes)
+            val lines = checkNotNull(strides)
+            check(av_image_fill_arrays(output, lines, destination, AV_PIX_FMT_BGRA, width, height, 1) >= 0)
+            check(sws_scale(converter, decoded.data(), decoded.linesize(), 0, sourceHeight, output, lines) == height)
+            VideoFrame(width, height, Image.makeRaster(info, data, rowBytes))
+        }
+    }
+
     /** The converter for the format frames are actually arriving in. */
     private fun scalerFor(pixelFormat: Int): SwsContext? {
         scaler?.let { if (pixelFormat == scalerFormat) return it }
@@ -227,10 +296,11 @@ internal class DesktopCanvasDecoder(
         scaler?.let { sws_freeContext(it) }
         // BGRA because that is the order Skia's N32 bitmaps are laid out in, so the scaled frame
         // can be handed over without a second pass.
+        val swsFlags = if (sourceWidth == width && sourceHeight == height) SWS_POINT else SWS_FAST_BILINEAR
         val built = sws_getContext(
             sourceWidth, sourceHeight, pixelFormat,
             width, height, AV_PIX_FMT_BGRA,
-            SWS_BILINEAR, null, null, null as DoublePointer?,
+            swsFlags, null, null, null as DoublePointer?,
         )
         if (built == null) {
             DesktopTrackLog.log("canvas: no converter for pixel format $pixelFormat")
@@ -248,9 +318,13 @@ internal class DesktopCanvasDecoder(
         if (timeBase <= 0) return false
         readDeadline = System.nanoTime() + IO_TIMEOUT_NANOS
         val timestamp = (millis / 1000.0 / timeBase).toLong() + streamStart
-        if (av_seek_frame(opened, streamIndex, timestamp, AVSEEK_FLAG_BACKWARD) < 0) return false
+        val sought = av_seek_frame(opened, streamIndex, timestamp, AVSEEK_FLAG_BACKWARD) >= 0 ||
+            (millis == 0L && av_seek_frame(opened, -1, 0L, AVSEEK_FLAG_BACKWARD) >= 0)
+        if (!sought) return false
         avcodec_flush_buffers(context)
         draining = false
+        frameTimeMs = millis
+        if (millis == 0L) loopGeneration++
         return true
     }
 
@@ -260,6 +334,8 @@ internal class DesktopCanvasDecoder(
         scaler?.let { sws_freeContext(it) }
         codec?.let { avcodec_free_context(it) }
         format?.takeUnless { it.isNull }?.let { avformat_close_input(it) }
+        windowedAvio?.close()
+        windowedAvio = null
         interrupt?.close()
         interrupt = null
         strides?.deallocate()
@@ -281,10 +357,6 @@ internal class DesktopCanvasDecoder(
 
     companion object {
         private const val IO_TIMEOUT_NANOS = 15_000_000_000L
-        private val variants = object : LinkedHashMap<String, String>(64, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>) = size > 64
-        }
-
         /** Plenty for a sleeve, and a quarter of the pixels of the source. */
         const val MAX_EDGE = 540
 

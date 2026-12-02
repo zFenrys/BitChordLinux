@@ -146,6 +146,8 @@ class DesktopPlaybackEngine internal constructor(
 
     @Volatile private var playbackSpeed = 1f
     @Volatile private var volume = 1f
+    private val _muted = MutableStateFlow(false)
+    val muted: StateFlow<Boolean> = _muted.asStateFlow()
     @Volatile private var paused = true
     // Volatile, every one of them: these are set from the UI thread when a setting changes and read
     // from the audio thread on the next block.
@@ -539,7 +541,11 @@ class DesktopPlaybackEngine internal constructor(
                         durationUs = decoder.durationUs,
                         measuredFormat = decoder.measuredFormat,
                         aheadSamples = decoder.outputFormat.sampleRate * decoder.outputFormat.channels *
-                            (if (prefetch && !automixEnabled && crossfadeSeconds == 0) 2 else 8),
+                            when {
+                                prefetch && !automixEnabled && crossfadeSeconds == 0 -> 2
+                                !automixEnabled && crossfadeSeconds == 0 -> 4
+                                else -> 8
+                            },
                         name = "BitChord-Decode ${song.title.take(24)}",
                     )
                     wrappedDecoder = ahead
@@ -780,10 +786,25 @@ class DesktopPlaybackEngine internal constructor(
         if (thread != null) commands += Command.TransitionSettingsChanged
     }
 
+    @Synchronized
     fun setVolume(value: Float) {
         volume = value.coerceIn(0f, 1f)
-        sink.gain = volume
+        applyOutputGain()
         _state.update { it.copy(volume = volume) }
+    }
+
+    @Synchronized
+    fun toggleMute() {
+        val muted = !_muted.value
+        applyOutputGain(muted)
+        _muted.value = muted
+    }
+
+    // The playback state and persistence continue to expose the selected level. Muting changes
+    // only the sink gain, including when a track starts or the audio device is reopened.
+    @Synchronized
+    private fun applyOutputGain(muted: Boolean? = null) {
+        sink.gain = if (muted ?: _muted.value) 0f else volume
     }
 
     /** Sets the source quality ceiling used the next time a track is resolved. */
@@ -1135,13 +1156,27 @@ class DesktopPlaybackEngine internal constructor(
                 loopRuntime?.let { DesktopPlayerSettings.smartMixView.value = it.view; return@mixViewOpen }
                 val view = DesktopPlayerSettings.smartMixView.value
                 val outgoing = current?.stream
-                val incoming = upcoming?.stream
-                if (view != null && outgoing != null && incoming != null) waveformJob = scope.launch {
-                    val result = try { withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        view.withDecks(desktopMixWaveform(outgoing, view.outgoing), desktopMixWaveform(incoming, view.incoming))
-                    } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { return@launch }
-                    if (DesktopPlayerSettings.smartMixView.value === view) DesktopPlayerSettings.smartMixView.value = result
+                if (view != null && outgoing != null) {
+                    if (view.outgoing.low.isNotEmpty() && view.incoming.low.isNotEmpty()) return@mixViewOpen
+                    val openKey = mixViewKey
+                    val preparedIncoming = upcoming?.stream ?: nextLocalStream
+                    val nextTarget = nextSong
+                    waveformJob = scope.launch {
+                        val result = try { withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            val incoming = preparedIncoming ?: nextTarget?.let { song ->
+                                val local = DesktopDownloadManager.savedFile(song)?.toAbsolutePath()?.toString()?.let { DesktopStream(it) }
+                                local ?: resolveSource(song, audioQuality, null, true).getOrNull()?.stream
+                            }
+                            val outDeck = if (view.outgoing.low.isNotEmpty()) view.outgoing else desktopMixWaveform(outgoing, view.outgoing)
+                            val inDeck = if (view.incoming.low.isNotEmpty() || incoming == null) view.incoming else desktopMixWaveform(incoming, view.incoming)
+                            view.withDecks(outDeck, inDeck)
+                        } } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { return@launch }
+                        val latest = DesktopPlayerSettings.smartMixView.value
+                        if (latest === view || (latest != null && openKey != null && mixViewKey == openKey)) {
+                            DesktopPlayerSettings.smartMixView.value = result
+                        }
+                    }
                 }
             }
         }
@@ -2135,7 +2170,7 @@ class DesktopPlaybackEngine internal constructor(
             _state.update { it.copy(isPlaying = false, error = "No audio output: ${failure.message}") }
             return
         }
-        sink.gain = volume
+        applyOutputGain()
         framesWritten = sink.framesPlayed()
         speedProcessor = DesktopAudioSpeed(sink.format.channels, sink.format.sampleRate)
         spatial = DesktopSpatialAudio(sink.format.channels, sink.format.sampleRate)
@@ -2161,7 +2196,7 @@ class DesktopPlaybackEngine internal constructor(
         val positionUs = playhead.peek(framesWritten)
         sink.open(decoded.copy(bytesPerSample = precisionBytes(), isFloat = preferFloat))
             .onSuccess {
-                sink.gain = volume
+                applyOutputGain()
                 framesWritten = sink.framesPlayed()
                 buildChain()
                 // A reopened line counts frames from zero again, so the clock has to be rebased
