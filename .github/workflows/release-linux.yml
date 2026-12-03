@@ -2,7 +2,7 @@ name: Release Linux
 
 on:
   push:
-    branches: [main]
+    branches: [main, test]
     paths-ignore:
       - "**/*.md"
       - "docs/**"
@@ -11,24 +11,19 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Force a version (e.g. 1.10.3). Leave empty for the next one."
+        description: "Force a version (e.g. 1.10.3). Empty = the next one."
         required: false
         type: string
-      publish:
-        description: "Publish the release. Off = build only, files kept for 3 days."
-        required: false
-        type: boolean
-        default: false
 
 concurrency:
-  group: release-linux
-  cancel-in-progress: false
+  group: release-linux-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/test' }}
 
 permissions:
   contents: write
 
 jobs:
-  linux:
+  release:
     if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip release]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -64,7 +59,7 @@ jobs:
           echo "value=$NEXT" >> "$GITHUB_OUTPUT"
           echo "last=$LAST" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -110,14 +105,18 @@ jobs:
           sha256sum "BitChord-$VERSION-linux-x86_64.AppImage" "BitChord-$VERSION-linux-x86_64.rpm" > SHA256SUMS
           ls -lh
 
-      - name: Publish the release
-        if: ${{ github.event_name == 'push' || inputs.publish }}
+      - name: Draft release (main)
+        if: ${{ github.ref == 'refs/heads/main' }}
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.v.outputs.value }}
           PREV: ${{ steps.v.outputs.last }}
         run: |
           set -euo pipefail
+          # one draft at a time: replace any older one
+          for t in $(gh release list --limit 50 --json tagName,isDraft -q '.[] | select(.isDraft) | .tagName'); do
+            gh release delete "$t" --yes
+          done
           {
             echo '- `.rpm` for Fedora / rpm-based distros'
             echo '- `.AppImage` for any other distro'
@@ -128,18 +127,33 @@ jobs:
               echo "**Full changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...v${VERSION}"
             fi
           } > notes.md
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "BitChord Linux v$VERSION" --notes-file notes.md \
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "BitChord Linux v$VERSION" --notes-file notes.md \
             "dist/BitChord-$VERSION-linux-x86_64.AppImage" \
             "dist/BitChord-$VERSION-linux-x86_64.rpm" \
             dist/SHA256SUMS
 
-      - name: Keep the files (test runs)
-        if: ${{ github.event_name != 'push' && !inputs.publish }}
+      - name: Test build (test branch)
+        if: ${{ github.ref != 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.value }}
+        run: |
+          set -euo pipefail
+          gh release delete test-latest --yes --cleanup-tag || true
+          gh release create test-latest --prerelease --target "$GITHUB_SHA" \
+            --title "Test build ${GITHUB_SHA::7}" \
+            --notes "Automatic build of the test branch at commit ${GITHUB_SHA}. Not a stable release." \
+            "dist/BitChord-$VERSION-linux-x86_64.AppImage" \
+            "dist/BitChord-$VERSION-linux-x86_64.rpm" \
+            dist/SHA256SUMS
+
+      - name: Keep the files for 30 days (test branch)
+        if: ${{ github.ref != 'refs/heads/main' }}
         uses: actions/upload-artifact@v4
         with:
-          name: bitchord-linux-${{ steps.v.outputs.value }}
+          name: bitchord-linux-${{ steps.v.outputs.value }}-run${{ github.run_number }}
           path: dist/*
-          retention-days: 3
+          retention-days: 30
 
       - name: Save Gradle cache
         if: ${{ always() }}
