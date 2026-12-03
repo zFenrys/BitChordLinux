@@ -68,7 +68,24 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: gradle
+
+      - name: Restore Gradle cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Make Gradle retry throttled downloads
+        run: |
+          mkdir -p ~/.gradle
+          cat >> ~/.gradle/gradle.properties <<'PROPS'
+          systemProp.org.gradle.internal.repository.max.retries=10
+          systemProp.org.gradle.internal.repository.initial.backoff=3000
+          PROPS
 
       - name: Packaging tools
         run: sudo apt-get update && sudo apt-get install -y rpm fakeroot cmake build-essential
@@ -81,7 +98,12 @@ jobs:
         run: |
           set -euo pipefail
           export PACKAGE_BUILD=$(( 1000 + RUN ))
-          ./build-linux.sh "$VERSION"
+          for attempt in 1 2 3 4; do
+            if ./build-linux.sh "$VERSION"; then break; fi
+            if [ "$attempt" = 4 ]; then echo "Build failed after $attempt attempts"; exit 1; fi
+            echo "Attempt $attempt failed (probably throttled downloads), retrying in 90s..."
+            sleep 90
+          done
           cd dist
           mv bitchord-*.rpm "BitChord-$VERSION-linux-x86_64.rpm"
           test -f "BitChord-$VERSION-linux-x86_64.AppImage"
@@ -118,3 +140,12 @@ jobs:
           name: bitchord-linux-${{ steps.v.outputs.value }}
           path: dist/*
           retention-days: 3
+
+      - name: Save Gradle cache
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ github.run_id }}
