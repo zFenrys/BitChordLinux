@@ -811,7 +811,10 @@ fun NowPlayingScreen(
     val videoEnabled by PlayerPlatform.host.musicVideoEnabled.collectAsStateWithLifecycle()
     val desktopVideo = videoEnabled && song.isVideo && PlayerPlatform.host.musicVideoFullscreen != null
     val syncedLyricsSetting by PlayerSettings.syncedLyrics.collectAsStateWithLifecycle()
-    val syncedLyricsEnabled = syncedLyricsSetting && !desktopVideo
+    // Fork: lyrics stay available while the music video sits in a window; only the fullscreen video hides them.
+    val videoFullscreenFlag = PlayerPlatform.host.musicVideoFullscreen?.collectAsStateWithLifecycle()?.value
+    val desktopVideoFullscreenNow = desktopVideo && videoFullscreenFlag != false
+    val syncedLyricsEnabled = syncedLyricsSetting && !desktopVideoFullscreenNow
     val lyricsOffsetMs by PlayerSettings.lyricsOffsetMs.collectAsStateWithLifecycle()
     // A lambda, not a value: read by the lyric strip and panel in scopes of
     // their own, so a tick recomposes them and not the player around them.
@@ -1003,11 +1006,11 @@ fun NowPlayingScreen(
     // controls from a LaunchedEffect left one composed frame where lyrics were
     // open but the half-player was not, so every trip into lyrics briefly
     // started an exit animation and reversed it on the following frame.
-    LaunchedEffect(desktopVideo) {
-        if (desktopVideo) { lyricsOpen = false; lyricsControlsOpen = false }
+    LaunchedEffect(desktopVideoFullscreenNow) {
+        if (desktopVideoFullscreenNow) { lyricsOpen = false; lyricsControlsOpen = false }
     }
     val openLyrics: () -> Unit = openLyrics@ {
-        if (desktopVideo) return@openLyrics
+        if (desktopVideoFullscreenNow) return@openLyrics
         lyricsControlsOpen = true
         lyricsOpen = true
         queueOpen = false
@@ -1576,9 +1579,9 @@ fun NowPlayingScreen(
     // besides the sleeve.
     val playerActions: @Composable () -> Unit = {
         PlayerActionRow(
-            lyricsEnabled = !desktopVideo,
-            queueOpen = if (desktopVideo) true else queueOpen,
-            queueButtonVisible = !desktopVideo,
+            lyricsEnabled = !desktopVideoFullscreenNow,
+            queueOpen = queueOpen,
+            queueButtonVisible = !desktopVideoFullscreenNow,
             lyricsOpen = lyricsOpen,
             shuffleEnabled = shuffleEnabled,
             repeatMode = repeatMode,
@@ -1958,12 +1961,19 @@ fun NowPlayingScreen(
                             onValueChange = onVolumeChange, onValueChangeFinished = onVolumeChangeFinished)
                     },
                     panel = {
-                        DesktopVideoQueue(queue, queueIndex, autoplayEnabled, controlsLocked,
-                            onJumpTo, onRemoveFromQueue, onMoveInQueue, onClearQueue,
-                            onDragActiveChange = onQueueDragActiveChange,
-                            modifier = Modifier.fillMaxSize())
+                        if (lyricsOpen) {
+                            // Fork: the lyrics take the side panel, as in music-only mode.
+                            Box(Modifier.fillMaxSize().padding(horizontal = PLAYER_GUTTER)) { landscapeLyricsPane() }
+                        } else {
+                            DesktopVideoQueue(queue, queueIndex, autoplayEnabled, controlsLocked,
+                                onJumpTo, onRemoveFromQueue, onMoveInQueue, onClearQueue,
+                                onDragActiveChange = onQueueDragActiveChange,
+                                modifier = Modifier.fillMaxSize())
+                        }
                     },
                     panelActions = playerActions,
+                    panelOpen = lyricsOpen || queueOpen,
+                    panelTitleVisible = !lyricsOpen,
                 )
                 playerOverlays()
             }
@@ -2305,8 +2315,8 @@ fun NowPlayingScreen(
 
                     PlayerLayout.CENTERED -> CenteredLandscapePlayerLayout(
                         pane = activePane,
-                        lyricsEnabled = !desktopVideo,
-                        queueButtonVisible = !desktopVideo,
+                        lyricsEnabled = !desktopVideoFullscreenNow,
+                        queueButtonVisible = !desktopVideoFullscreenNow,
                         onToggleLyrics = toggleLyrics,
                         onToggleQueue = toggleQueue,
                         onOpenOutput = openAnchoredAudioOutput,

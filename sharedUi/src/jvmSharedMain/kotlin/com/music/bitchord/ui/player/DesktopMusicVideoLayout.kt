@@ -1,5 +1,11 @@
 package com.music.bitchord.ui.player
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
@@ -25,7 +31,13 @@ fun desktopVideoSidebarWidth(contentWidth: Dp): Dp =
     if (contentWidth < 760.dp) (contentWidth * .37f).coerceIn(205.dp, 280.dp)
     else (contentWidth * .25f).coerceIn(300.dp, 450.dp)
 
-/** Queue-only watch view. Controls share one horizontal strip, followed by the timeline. */
+/**
+ * Windowed watch view. Controls share one horizontal strip, followed by the timeline.
+ *
+ * Fork: with [panelOpen] null the side panel is always there and holds the action row, as upstream
+ * has it. With a value, the panel expands and collapses like the music-only player's right column
+ * and the action row (lyrics, output, queue) stays under the video so it never goes away.
+ */
 @Composable
 fun DesktopMusicVideoLayout(
     caption: String,
@@ -39,7 +51,10 @@ fun DesktopMusicVideoLayout(
     panelActions: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     onOpenCaption: () -> Unit = {},
+    panelOpen: Boolean? = null,
+    panelTitleVisible: Boolean = true,
 ) {
+    val expandable = panelOpen != null
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         Column(modifier.fillMaxSize().padding(start = 14.dp, end = 14.dp, top = 36.dp, bottom = 12.dp)) {
             Box(Modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.Center) {
@@ -49,7 +64,25 @@ fun DesktopMusicVideoLayout(
             }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val sidebarWidth = desktopVideoSidebarWidth(maxWidth)
-                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                val sidebar: @Composable () -> Unit = {
+                    Column(Modifier.width(sidebarWidth).fillMaxHeight().clip(RoundedCornerShape(20.dp))
+                        .background(Color.Black.copy(alpha = .28f))
+                        .border(1.dp, Color.White.copy(alpha = .08f), RoundedCornerShape(20.dp))
+                        .testTag("desktop-video-sidebar")) {
+                        if (panelTitleVisible) {
+                            Text(stringResource(Res.string.up_next), fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp))
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth().testTag("desktop-video-panel")) { panel() }
+                        if (!expandable) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) { panelActions() }
+                        }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxSize(),
+                    horizontalArrangement = if (expandable) Arrangement.Start else Arrangement.spacedBy(24.dp),
+                ) {
                     Column(Modifier.weight(1f).fillMaxHeight().testTag("desktop-video-main")) {
                         Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(20.dp))
                             .background(Color.Black).border(1.dp, Color.White.copy(alpha = .08f), RoundedCornerShape(20.dp))
@@ -79,15 +112,25 @@ fun DesktopMusicVideoLayout(
                             }
                         }
                         Box(Modifier.fillMaxWidth().testTag("desktop-video-timeline")) { scrubber() }
+                        if (expandable) {
+                            Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+                                Column(Modifier.widthIn(max = 460.dp)) { panelActions() }
+                            }
+                        }
                     }
-                    Column(Modifier.width(sidebarWidth).fillMaxHeight().clip(RoundedCornerShape(20.dp))
-                        .background(Color.Black.copy(alpha = .28f))
-                        .border(1.dp, Color.White.copy(alpha = .08f), RoundedCornerShape(20.dp))
-                        .testTag("desktop-video-sidebar")) {
-                        Text(stringResource(Res.string.up_next), fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp))
-                        Box(Modifier.weight(1f).fillMaxWidth().testTag("desktop-video-panel")) { panel() }
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) { panelActions() }
+                    if (expandable) {
+                        AnimatedVisibility(
+                            visible = panelOpen == true,
+                            enter = expandHorizontally(tween(260)) + fadeIn(tween(260)),
+                            exit = shrinkHorizontally(tween(220)) + fadeOut(tween(160)),
+                        ) {
+                            Row(Modifier.fillMaxHeight()) {
+                                Spacer(Modifier.width(24.dp))
+                                sidebar()
+                            }
+                        }
+                    } else {
+                        sidebar()
                     }
                 }
             }
