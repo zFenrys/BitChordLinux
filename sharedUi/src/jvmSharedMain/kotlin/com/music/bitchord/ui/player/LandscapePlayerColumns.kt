@@ -97,7 +97,7 @@ internal fun LandscapePlayerColumns(
         if (reduceMotion) snap() else tween(120, delayMillis = if (pane == PlayerPane.Main) 240 else 0),
         label = "landscapeMainControls",
     )
-    SubcomposeLayout(modifier.testTag("landscape-columns")) { constraints ->
+    SubcomposeLayout(modifier.testTag("landscape-columns").wheelVolume(leftHalfOnly = pane != PlayerPane.Main)) { constraints ->
         val width = constraints.maxWidth
         val height = constraints.maxHeight
         val leftWidth = width / 2

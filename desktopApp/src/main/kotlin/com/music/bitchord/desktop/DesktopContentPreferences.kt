@@ -38,6 +38,13 @@ internal fun DesktopSettingsRows.contentPreferenceRows() {
     toggle("Prefer music-only version",
         "Music videos play as their audio version; the next queue item is resolved ahead of time for smoother transitions.",
         prefs.preferMusicOnly, prefs::updatePreferMusicOnly, icon = DesktopIcons.Player.MusicVideo)
+    choice("Mouse wheel volume step", "${DesktopScrollVolume.stepPercent}%", "scroll wheel volume step",
+        icon = DesktopIcons.Audio.VolumeUp,
+        subtitle = "Scroll over the mini player or the cover to change the volume.") {
+        val steps = listOf(1, 2, 5, 10, 15, 20)
+        val next = steps.firstOrNull { it > DesktopScrollVolume.stepPercent } ?: steps.first()
+        DesktopScrollVolume.updateStepPercent(next)
+    }
     toggle("Hide Recents", null, prefs.hideRecents, prefs::updateHideRecents, icon = DesktopIcons.Settings.VisibilityOff)
     toggle("Hide videos from Home",
         "Video-only shelves are hidden. Search, artists and playlists remain unchanged.",

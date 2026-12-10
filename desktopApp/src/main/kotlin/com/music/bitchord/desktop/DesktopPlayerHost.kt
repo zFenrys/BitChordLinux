@@ -128,6 +128,9 @@ internal object DesktopPlayerHost : PlayerHost {
         override fun refresh() = Unit
     }
 
+    override fun onVolumeWheel(deltaY: Float) =
+        DesktopScrollVolume.nudge(deltaY, volumeLevel.value, onVolumeChange)
+
     /** The last list handed to the drawer, for turning a row's id back into a mixer. */
     @Volatile
     private var listed: List<String> = emptyList()

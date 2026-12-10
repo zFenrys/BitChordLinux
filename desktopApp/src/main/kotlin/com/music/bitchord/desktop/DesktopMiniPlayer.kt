@@ -236,7 +236,7 @@ internal fun DesktopMiniPlayer(
                     Spacer(Modifier.weight(1f))
                 } else {
                     DesktopMiniPlayerTrack(song, progress, showArtwork, dockHovered, onExpand,
-                        Modifier.weight(1f))
+                        Modifier.weight(1f).scrollToChangeVolume({ volume }, onVolumeChange))
                 }
                 Spacer(Modifier.width(8.dp))
                 DesktopMiniPlayerTools(

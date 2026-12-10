@@ -102,6 +102,9 @@ interface PlayerHost {
     /** The system output level the player's volume bar drives, if it drives one. */
     val volume: SystemVolume
 
+    /** The mouse wheel turned over the player (positive = down). Desktop only. */
+    fun onVolumeWheel(deltaY: Float) = Unit
+
     /** The outputs the output drawer lists, the active one marked. */
     @Composable
     fun rememberAudioOutputs(): List<AudioOutputDevice>

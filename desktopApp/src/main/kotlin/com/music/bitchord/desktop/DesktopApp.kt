@@ -6524,6 +6524,28 @@ private fun DesktopBottomChrome(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
+        val barMessage by DesktopPlayerHost.messages.collectAsState()
+        LaunchedEffect(barMessage) {
+            if (barMessage != null) {
+                delay(1_500)
+                DesktopPlayerHost.messages.value = null
+            }
+        }
+        barMessage?.let { text ->
+            Text(
+                text = text,
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, 0) { placeable.place(0, -placeable.height - 10.dp.roundToPx()) }
+                    }
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            )
+        }
         if (showPlayer) {
             DesktopMiniPlayer(
                 song = song,

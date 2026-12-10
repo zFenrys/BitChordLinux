@@ -207,7 +207,7 @@ internal fun CenteredLandscapePlayerColumns(
         label = "centeredPaneFraction",
     ) { if (it == PlayerPane.Main) 0f else 1f }
 
-    SubcomposeLayout(modifier.testTag("centered-landscape-columns")) { constraints ->
+    SubcomposeLayout(modifier.testTag("centered-landscape-columns").wheelVolume(leftHalfOnly = pane != PlayerPane.Main)) { constraints ->
         val width = constraints.maxWidth
         val height = constraints.maxHeight
         val maxContentPx = CENTERED_MAX_CONTENT_WIDTH.roundToPx()
