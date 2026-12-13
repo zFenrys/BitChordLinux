@@ -3499,6 +3499,25 @@ internal fun BitChordDesktopApp(
 
     var mediaVersionJob by remember { mutableStateOf<Job?>(null) }
     var mediaVersionSwitching by remember { mutableStateOf(false) }
+    // Warm the opposite Song/Video version shortly after a track starts, so
+    // the switch click only pays stream preparation, not the lookup. The
+    // result lands in YtMusicRepository's version caches; a miss stays
+    // retryable and nothing here touches playback.
+    LaunchedEffect(selectedSong?.videoId, selectedSong?.isVideo, videoBetaEnabled, activeAccountId) {
+        val song = selectedSong ?: return@LaunchedEffect
+        if (!videoBetaEnabled || song.localUri != null || song.localPath != null ||
+            song.isAudioOnlyVideo || DesktopListenTogether.state.value.inParty) return@LaunchedEffect
+        val cached = if (song.isVideo) YtMusicRepository.cachedAudioVersion(song.videoId)
+            else YtMusicRepository.cachedVideoVersion(song.videoId)
+        if (cached != null) return@LaunchedEffect
+        delay(1_500L)
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (song.isVideo) YtMusicRepository.resolveAudio(song)
+                else YtMusicRepository.resolveVideo(song)
+            }
+        }
+    }
     LaunchedEffect(selectedSong?.videoId, activeAccountId, activeProfileId, videoBetaEnabled) { mediaVersionJob?.cancel() }
     fun switchMediaVersion() {
         if (!videoBetaEnabled || mediaVersionJob?.isActive == true || DesktopListenTogether.state.value.inParty) return
@@ -3507,6 +3526,7 @@ internal fun BitChordDesktopApp(
         val account = activeAccountId
         mediaVersionJob = scope.launch {
             mediaVersionSwitching = true
+            val switchStarted = System.nanoTime()
             try {
                 DesktopTrackLog.log(
                     "version switch: looking for ${if (original.isVideo) "audio" else "video"} version of '${original.title}'",
@@ -3551,6 +3571,9 @@ internal fun BitChordDesktopApp(
                     }
                     return@launch
                 }
+                DesktopTrackLog.log(
+                    "version switch: done in ${(System.nanoTime() - switchStarted) / 1_000_000L}ms",
+                )
                 liveQueue = updated
                 selectedSong = replacement
                 history = history.map { if (it.videoId == original.videoId) replacement else it }.distinctBy { it.videoId }

@@ -38,7 +38,9 @@ import org.bytedeco.ffmpeg.global.swscale.SWS_FAST_BILINEAR
 import org.bytedeco.ffmpeg.global.swscale.SWS_POINT
 import org.bytedeco.ffmpeg.global.swscale.sws_freeContext
 import org.bytedeco.ffmpeg.global.swscale.sws_getContext
+import org.bytedeco.ffmpeg.global.swscale.sws_getCoefficients
 import org.bytedeco.ffmpeg.global.swscale.sws_scale
+import org.bytedeco.ffmpeg.global.swscale.sws_setColorspaceDetails
 import org.bytedeco.ffmpeg.swscale.SwsContext
 import org.bytedeco.javacpp.BytePointer
 import org.bytedeco.javacpp.IntPointer
@@ -195,7 +197,7 @@ internal class DesktopCanvasDecoder(
         codec = context
         check(avcodec_parameters_to_context(context, parameters) >= 0) { "bad codec parameters" }
         if (!loopAtEnd) {
-            context.thread_count(Runtime.getRuntime().availableProcessors().coerceIn(2, 6))
+            context.thread_count(Runtime.getRuntime().availableProcessors().coerceIn(2, 12))
             context.thread_type(AVCodecContext.FF_THREAD_FRAME or AVCodecContext.FF_THREAD_SLICE)
         } else if (maxOf(parameters.width(), parameters.height()) > maxEdge) {
             // Two frame threads parallelize single-slice H.264 >540p clips with minimal buffer RAM.
@@ -275,7 +277,7 @@ internal class DesktopCanvasDecoder(
         check(decoded.width() == sourceWidth && decoded.height() == sourceHeight) {
             "motion video changed coded dimensions"
         }
-        val converter = scalerFor(decoded.format()) ?: return null
+        val converter = scalerFor(decoded) ?: return null
         val info = checkNotNull(imageInfo)
         val rowBytes = Math.multiplyExact(width, 4)
         // swscale implementations may access padding beyond the last pixel.
@@ -290,7 +292,8 @@ internal class DesktopCanvasDecoder(
     }
 
     /** The converter for the format frames are actually arriving in. */
-    private fun scalerFor(pixelFormat: Int): SwsContext? {
+    private fun scalerFor(decoded: AVFrame): SwsContext? {
+        val pixelFormat = decoded.format()
         scaler?.let { if (pixelFormat == scalerFormat) return it }
         if (pixelFormat < 0) return null
         scaler?.let { sws_freeContext(it) }
@@ -307,10 +310,30 @@ internal class DesktopCanvasDecoder(
             scaler = null
             return null
         }
+        // swscale defaults to BT.601 limited range, which makes HD BT.709
+        // video look washed out / wrong-coloured. Tell it what the stream
+        // actually is: BT.709 (and BT.2020, approximated) vs BT.601, and
+        // full vs limited range.
+        val coefficients = when (decoded.colorspace()) {
+            1, 9, 10 -> SWS_CS_ITU709   // AVCOL_SPC_BT709 / BT2020_NCL / BT2020_CL
+            else -> if (sourceHeight >= 720) SWS_CS_ITU709 else SWS_CS_ITU601
+        }
+        val fullRange = if (decoded.color_range() == 2) 1 else 0 // AVCOL_RANGE_JPEG
+        sws_setColorspaceDetails(
+            built,
+            sws_getCoefficients(coefficients), fullRange,
+            sws_getCoefficients(SWS_CS_ITU709), 1,
+            0, 1 shl 16, 1 shl 16,
+        )
+        DesktopTrackLog.log(
+            "canvas: ${sourceWidth}x$sourceHeight pixFmt=$pixelFormat " +
+                "colorSpace=${decoded.colorspace()} range=${decoded.color_range()} -> ${width}x$height",
+        )
         scaler = built
         scalerFormat = pixelFormat
         return built
     }
+
 
     override fun seekTo(millis: Long): Boolean {
         val opened = format ?: return false
@@ -356,6 +379,8 @@ internal class DesktopCanvasDecoder(
     }
 
     companion object {
+        private const val SWS_CS_ITU709 = 1
+        private const val SWS_CS_ITU601 = 5
         private const val IO_TIMEOUT_NANOS = 15_000_000_000L
         /** Plenty for a sleeve, and a quarter of the pixels of the source. */
         const val MAX_EDGE = 540

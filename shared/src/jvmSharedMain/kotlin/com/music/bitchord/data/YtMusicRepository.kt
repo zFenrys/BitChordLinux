@@ -55,6 +55,12 @@ object YtMusicRepository {
     fun cachedAudioVersion(videoId: String): Song? = audioVersionCache[videoId]
     fun cachedVideoVersion(videoId: String): Song? = videoVersionCache[videoId]
 
+    /** Remember a Song/Video pair in both directions, so switching back is instant. */
+    private fun cacheVersionPair(video: Song, audio: Song) {
+        audioVersionCache[video.videoId] = audio
+        videoVersionCache[audio.videoId] = video
+    }
+
     /**
      * The core personalised feed. It stays deliberately independent from the
      * optional shelves below: callers can paint this response immediately,
@@ -445,19 +451,28 @@ object YtMusicRepository {
         audioVersionCache[song.videoId]?.let { return it }
         watchCounterpart(song, preferAudio = true)?.let { match ->
             Log.d(TAG, "audio switch: '${song.title}' -> '${match.title}' (watch counterpart)")
-            audioVersionCache[song.videoId] = match
+            cacheVersionPair(song, match)
             return match
         }
         val target = TrackMatcher.targetOf(song)
-        for (query in TrackMatcher.queries(target)) {
-            val candidates = search(query, SearchFilter.SONGS)
-                .getOrNull()
-                ?.filterIsInstance<SearchResult.Track>()
-                ?.map { it.song }
-                .orEmpty()
+        // Queries run concurrently and are judged in order: total wait is the
+        // slowest query, not the sum, which is most of the switch delay when
+        // the watch response carries no counterpart.
+        val searches = coroutineScope {
+            TrackMatcher.queries(target).map { query ->
+                async {
+                    query to search(query, SearchFilter.SONGS)
+                        .getOrNull()
+                        ?.filterIsInstance<SearchResult.Track>()
+                        ?.map { it.song }
+                        .orEmpty()
+                }
+            }.awaitAll()
+        }
+        for ((query, candidates) in searches) {
             TrackMatcher.best(candidates, target)?.let { match ->
                 Log.d(TAG, "audio switch: '${song.title}' -> '${match.title}' ($query)")
-                audioVersionCache[song.videoId] = match
+                cacheVersionPair(song, match)
                 return match
             }
             // Music-video timing is visual timing, not the audio release's
@@ -465,7 +480,7 @@ object YtMusicRepository {
             // song/artist match even when the video has a long intro or outro.
             TrackMatcher.bestOfficialAudioForVideo(candidates, target)?.let { match ->
                 Log.d(TAG, "audio switch: accepted video/runtime drift '${song.title}' -> '${match.title}' ($query)")
-                audioVersionCache[song.videoId] = match
+                cacheVersionPair(song, match)
                 return match
             }
         }
@@ -494,19 +509,25 @@ object YtMusicRepository {
         videoVersionCache[song.videoId]?.let { return it }
         watchCounterpart(song, preferAudio = false)?.let { match ->
             Log.d(TAG, "video switch: '${song.title}' -> '${match.title}' (watch counterpart)")
-            videoVersionCache[song.videoId] = match
+            cacheVersionPair(match, song)
             return match
         }
         val target = TrackMatcher.targetOf(song)
-        for (query in TrackMatcher.queries(target)) {
-            val candidates = search(query, SearchFilter.VIDEOS)
-                .getOrNull()
-                ?.filterIsInstance<SearchResult.Track>()
-                ?.map { it.song }
-                .orEmpty()
+        val searches = coroutineScope {
+            TrackMatcher.queries(target).map { query ->
+                async {
+                    query to search(query, SearchFilter.VIDEOS)
+                        .getOrNull()
+                        ?.filterIsInstance<SearchResult.Track>()
+                        ?.map { it.song }
+                        .orEmpty()
+                }
+            }.awaitAll()
+        }
+        for ((query, candidates) in searches) {
             TrackMatcher.bestOfficialVideoForAudio(candidates, target)?.let { match ->
                 Log.d(TAG, "video switch: '${song.title}' -> '${match.title}' ($query)")
-                videoVersionCache[song.videoId] = match
+                cacheVersionPair(match, song)
                 return match
             }
         }
