@@ -34,7 +34,10 @@ import com.music.bitchord.ui.player.SystemVolume
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -236,11 +239,27 @@ internal object DesktopPlayerHost : PlayerHost {
             LyricsTranslation.RomanizationResult.Unavailable -> LyricsRomanizationResult.Unavailable
         }
 
-    /** The newest notice, for the window to show and clear. */
+    /** The newest notice, for the window to show. It clears itself. */
     val messages = MutableStateFlow<String?>(null)
+    private var messageExpiry: Job? = null
 
-    override fun showMessage(message: String) {
+    override fun showMessage(message: String) = showMessage(message, durationMs = 2_500)
+
+    /**
+     * Shows [message] for [durationMs]. Expiry lives here, not in the
+     * composables that display it: the mini player and Now Playing both
+     * collect [messages], and when each ran its own timer the shorter one
+     * cleared the other's notice early. Restarting the timer here also
+     * extends a repeated identical message (e.g. "Volume 100%"), which a
+     * StateFlow would not re-emit.
+     */
+    fun showMessage(message: String, durationMs: Long) {
         messages.value = message
+        messageExpiry?.cancel()
+        messageExpiry = scope.launch {
+            delay(durationMs)
+            messages.value = null
+        }
     }
 
     /** The desktop's signal-chain readout, supplied by the window that has the engine. */

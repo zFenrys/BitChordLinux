@@ -4584,12 +4584,6 @@ internal fun BitChordDesktopApp(
                             }
                         }
                         val message by DesktopPlayerHost.messages.collectAsState()
-                        LaunchedEffect(message) {
-                            if (message != null) {
-                                delay(2_500)
-                                DesktopPlayerHost.messages.value = null
-                            }
-                        }
                         message?.let { text ->
                             Text(
                                 text = text,
@@ -6525,12 +6519,6 @@ private fun DesktopBottomChrome(
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         val barMessage by DesktopPlayerHost.messages.collectAsState()
-        LaunchedEffect(barMessage) {
-            if (barMessage != null) {
-                delay(1_500)
-                DesktopPlayerHost.messages.value = null
-            }
-        }
         barMessage?.let { text ->
             Text(
                 text = text,

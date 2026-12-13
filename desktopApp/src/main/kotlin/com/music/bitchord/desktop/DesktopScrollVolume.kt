@@ -8,7 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import kotlin.math.roundToInt
-import kotlin.math.sign
+import kotlin.math.truncate
 
 /** Mouse-wheel volume: how many percent one wheel notch moves the volume. */
 internal object DesktopScrollVolume {
@@ -22,12 +22,26 @@ internal object DesktopScrollVolume {
     )
         private set
 
-    /** One wheel notch: moves the volume, then says where it landed. */
+    // Fraction of a notch carried over from the last event, and when it arrived.
+    // A notched wheel reports ~1.0 per click, but touchpads and high-resolution
+    // wheels report many small fractions; acting on the sign alone would move
+    // the volume a full step for every one of those events.
+    private var pendingDelta = 0f
+    private var lastEventNanos = 0L
+
+    /** Accumulates [deltaY] and moves the volume once per whole notch. */
     fun nudge(deltaY: Float, current: Float, set: (Float) -> Unit) {
-        if (deltaY == 0f) return
-        val next = (current - sign(deltaY) * stepPercent / 100f).coerceIn(0f, 1f)
+        if (deltaY == 0f || !deltaY.isFinite()) return
+        val now = System.nanoTime()
+        if (now - lastEventNanos > 500_000_000L) pendingDelta = 0f
+        lastEventNanos = now
+        pendingDelta += deltaY
+        val notches = truncate(pendingDelta)
+        if (notches == 0f) return
+        pendingDelta -= notches
+        val next = (current - notches * stepPercent / 100f).coerceIn(0f, 1f)
         set(next)
-        DesktopPlayerHost.showMessage("Volume ${(next * 100).roundToInt()}%")
+        DesktopPlayerHost.showMessage("Volume ${(next * 100).roundToInt()}%", durationMs = 1_500)
     }
 
     fun updateStepPercent(value: Int) {
