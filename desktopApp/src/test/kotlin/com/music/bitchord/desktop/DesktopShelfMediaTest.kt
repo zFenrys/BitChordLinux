@@ -64,6 +64,51 @@ class DesktopShelfMediaTest {
         }
     }
 
+    @Test fun watchCounterpartPairsJapaneseVideoUploadWithCatalogueAudio() {
+        fun renderer(id: String, title: String, byline: String, type: String) = """
+          {"playlistPanelVideoRenderer":{
+            "videoId":"$id",
+            "title":{"runs":[{"text":"$title"}]},
+            "longBylineText":{"runs":[{"text":"$byline"}]},
+            "lengthText":{"runs":[{"text":"3:12"}]},
+            "thumbnail":{"thumbnails":[{"url":"https://example.test/$id.jpg","width":120,"height":120}]},
+            "navigationEndpoint":{"watchEndpoint":{"videoId":"$id",
+              "watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"$type"}}}}
+          }}
+        """.trimIndent()
+        val root = Json.parseToJsonElement("""
+          {"contents":[{"playlistPanelVideoWrapperRenderer":{
+            "primaryRenderer":${renderer(
+                "video-id", "LiSA『ブラックボックス』MUSiC CLiP", "LiSA • 1M views", "MUSIC_VIDEO_TYPE_OMV")},
+            "counterpart":[{"counterpartRenderer":${renderer(
+                "audio-id", "ブラックボックス", "LiSA • ブラックボックス • 2026", "MUSIC_VIDEO_TYPE_ATV")}}]
+          }}]}
+        """)
+
+        val audio = InnertubeParser.parseWatchCounterpart(root, "video-id", preferAudio = true)
+        assertEquals("audio-id", audio?.videoId)
+        assertEquals("ブラックボックス", audio?.title)
+        assertEquals(false, audio?.isVideo)
+        assertEquals(true, audio?.isVideoOrigin)
+
+        val video = InnertubeParser.parseWatchCounterpart(root, "audio-id", preferAudio = false)
+        assertEquals("video-id", video?.videoId)
+        assertEquals(true, video?.isVideo)
+        assertNull(InnertubeParser.parseWatchCounterpart(root, "missing-id", preferAudio = true))
+    }
+
+    @Test fun japaneseCornerBracketUploadMatchesCatalogueAudio() {
+        val video = Song(
+            "video-id", "LiSA『ブラックボックス』MUSiC CLiP", "LiSA", null,
+            durationText = "3:40", isVideo = true,
+        )
+        val audio = Song("audio-id", "ブラックボックス", "LiSA", null, durationText = "3:12")
+        val target = TrackMatcher.targetOf(video)
+
+        assertEquals("ブラックボックス lisa", TrackMatcher.queries(target).first())
+        assertEquals(audio, TrackMatcher.bestOfficialAudioForVideo(listOf(audio), target))
+    }
+
     @Test fun manualVideoSelectionAcceptsAnIntroButRejectsCoversAndDifferentVersions() {
         val audio = Song("audio", "Menawan", "Adrian Khalif", null, durationText = "3:00")
         val video = Song("video", "Menawan (Official Music Video)", "Adrian Khalif", null, durationText = "4:30", isVideo = true)

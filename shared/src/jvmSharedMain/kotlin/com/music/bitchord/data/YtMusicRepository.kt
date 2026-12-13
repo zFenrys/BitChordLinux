@@ -43,10 +43,11 @@ object YtMusicRepository {
 
     private const val TAG = "BitChord"
     private val moodGenreShelfCache = ConcurrentHashMap<String, List<HomeShelf>>()
-    // Includes unchanged video fallbacks as well as successful matches. The
-    // queue prefetcher asks before a track becomes current; remembering its
-    // answer makes the eventual player switch use the exact rendition whose
-    // bytes were warmed, without repeating a 10–30 second catalogue search.
+    // Successful matches only. The queue prefetcher asks before a track
+    // becomes current; remembering its answer makes the eventual player
+    // switch use the exact rendition whose bytes were warmed, without
+    // repeating the lookup. A miss stays retryable: search and watch-pair
+    // availability can both change during a session.
     private val audioVersionCache = ConcurrentHashMap<String, Song>()
     // Cache successful video lookups only. A temporary miss must remain retryable.
     private val videoVersionCache = ConcurrentHashMap<String, Song>()
@@ -392,9 +393,31 @@ object YtMusicRepository {
         }
 
     /**
-     * The catalogue (audio-only) release of a music-video upload, found the
-     * same way the "Switch to audio" toggle in the real app would land on
-     * it: searching the title and artist and taking the closest song match.
+     * YouTube's own Song/Video counterpart for [song], when the watch
+     * response pairs the two versions. Prefer this over title search: it is
+     * the exact relationship behind the official Song/Video toggle and does
+     * not depend on upload packaging resembling the catalogue title.
+     */
+    private suspend fun watchCounterpart(song: Song, preferAudio: Boolean): Song? =
+        try {
+            val response = Innertube.next(song.videoId)
+            val counterpart = InnertubeParser.parseWatchCounterpart(response, song.videoId, preferAudio)
+            if (counterpart == null) {
+                val (pairs, audioPairs) = InnertubeParser.watchQueuePairs(response)
+                Log.d(TAG, "version switch: no watch counterpart for '${song.title}' (pairs=$pairs audioPairs=$audioPairs)")
+            }
+            counterpart
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w(TAG, "version switch: watch counterpart lookup failed for '${song.title}': ${failure.message}")
+            null
+        }
+
+    /**
+     * The catalogue (audio-only) release of a music-video upload. YouTube's
+     * paired counterpart is tried first; title search is only the fallback
+     * for responses that carry no pair (notably signed-out ones).
      * Called before a video-tagged [Song] ever reaches the queue, so
      * playback, the mini player/notification, and YouTube's own history all
      * see the audio track — never the video upload's title, art or id.
@@ -420,6 +443,11 @@ object YtMusicRepository {
     suspend fun resolveAudio(song: Song): Song {
         if (!song.isVideo) return song
         audioVersionCache[song.videoId]?.let { return it }
+        watchCounterpart(song, preferAudio = true)?.let { match ->
+            Log.d(TAG, "audio switch: '${song.title}' -> '${match.title}' (watch counterpart)")
+            audioVersionCache[song.videoId] = match
+            return match
+        }
         val target = TrackMatcher.targetOf(song)
         for (query in TrackMatcher.queries(target)) {
             val candidates = search(query, SearchFilter.SONGS)
@@ -441,9 +469,13 @@ object YtMusicRepository {
                 return match
             }
         }
-        Log.w(TAG, "audio switch: no official song match for '${song.title}' by '${song.artist}'")
-        audioVersionCache[song.videoId] = song
-        return song
+        // The listener explicitly asked for audio only. If YouTube gives no
+        // usable counterpart and search cannot prove a catalogue match, the
+        // same upload can still be presented without its video instead of
+        // refusing the switch outright. Mark it so switching back restores
+        // this exact upload; do not cache it as a catalogue match.
+        Log.w(TAG, "audio switch: no official song match for '${song.title}' by '${song.artist}'; using audio-only video stream")
+        return song.copy(isVideo = false, isVideoOrigin = true, isAudioOnlyVideo = true)
     }
 
     /**
@@ -456,7 +488,15 @@ object YtMusicRepository {
      */
     suspend fun resolveVideo(song: Song): Song? {
         if (song.isVideo) return null
+        if (song.isAudioOnlyVideo) {
+            return song.copy(isVideo = true, isVideoOrigin = true, isAudioOnlyVideo = false)
+        }
         videoVersionCache[song.videoId]?.let { return it }
+        watchCounterpart(song, preferAudio = false)?.let { match ->
+            Log.d(TAG, "video switch: '${song.title}' -> '${match.title}' (watch counterpart)")
+            videoVersionCache[song.videoId] = match
+            return match
+        }
         val target = TrackMatcher.targetOf(song)
         for (query in TrackMatcher.queries(target)) {
             val candidates = search(query, SearchFilter.VIDEOS)

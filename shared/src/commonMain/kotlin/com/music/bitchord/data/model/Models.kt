@@ -55,6 +55,13 @@ data class Song(
      */
     val isVideoOrigin: Boolean = isVideo,
     /**
+     * The listener asked for audio only, but no catalogue counterpart could
+     * be found, so this row is still the video upload's own stream presented
+     * without video. Distinct from a catalogue match: switching back must
+     * restore this same [videoId] as video rather than search again.
+     */
+    val isAudioOnlyVideo: Boolean = false,
+    /**
      * This track's identity *within one playlist*, which is not its [videoId]:
      * the same song added twice is two entries with two set-video-ids, and
      * removing one of them is only expressible in those terms. Present only on
@@ -142,6 +149,7 @@ data class Song(
         albumName: String? = null,
         isVideo: Boolean = false,
         isVideoOrigin: Boolean = isVideo,
+        isAudioOnlyVideo: Boolean = false,
         setVideoId: String? = null,
         fromAutoplay: Boolean,
         radioName: String? = null,
@@ -167,6 +175,7 @@ data class Song(
         albumName = albumName,
         isVideo = isVideo,
         isVideoOrigin = isVideoOrigin,
+        isAudioOnlyVideo = isAudioOnlyVideo,
         setVideoId = setVideoId,
         queueTier = if (fromAutoplay) QueueTier.AUTOPLAY else QueueTier.CONTEXT,
         queueEntryId = null,

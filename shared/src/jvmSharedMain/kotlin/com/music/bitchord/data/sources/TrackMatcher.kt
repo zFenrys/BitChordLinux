@@ -391,6 +391,37 @@ object TrackMatcher {
         // ("Part. 2").
         text = text.replace(PT_BR_FEATURING, " ")
 
+        // Japanese uploads commonly print the title itself in corner
+        // brackets: `LiSA『ブラックボックス』MUSiC CLiP`. Normalisation has
+        // turned those into parentheses, so the ordinary bracket pass below
+        // would discard the actual title and keep only the artist plus
+        // packaging. When the head is just the artist and the tail is only
+        // upload labelling, the bracketed CJK text is the identity.
+        Regex("""^(.+?)\(([^()]*)\)(.*)$""").matchEntire(text.trim())?.let { match ->
+            val head = match.groupValues[1].trim()
+            val quoted = match.groupValues[2].trim()
+            val tailWords = match.groupValues[3]
+                .split(WORD_SPLIT)
+                .map { it.replace(NON_ALNUM, "") }
+                .filter { it.isNotEmpty() }
+            val quotedIsCjk = quoted.any {
+                Character.UnicodeBlock.of(it) in setOf(
+                    Character.UnicodeBlock.HIRAGANA,
+                    Character.UnicodeBlock.KATAKANA,
+                    Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS,
+                    Character.UnicodeBlock.HANGUL_SYLLABLES,
+                )
+            }
+            val tailIsPackaging = tailWords.all {
+                it in setOf("music", "clip", "video", "audio", "official", "full", "mv", "pv")
+            }
+            if (quotedIsCjk && tailIsPackaging && (head.isBlank() || isArtistName(head, artist))) {
+                classify(head, versions, context)
+                classify(match.groupValues[3], versions, context)
+                text = quoted
+            }
+        }
+
         // Bracketed asides, innermost first: "(From "Satyamev Jayate")",
         // "[Official Audio]", "(Live at Wembley)".
         repeat(BRACKET_PASSES) {
@@ -953,7 +984,7 @@ object TrackMatcher {
 
     /** Packaging words, worth nothing as a tie-break because everything has them. */
     private val NOISE_WORDS = setOf(
-        "official", "video", "audio", "lyrics", "lyric", "lyrical", "visualizer",
+        "official", "video", "audio", "lyrics", "lyric", "lyrical", "visualizer", "clip", "mv", "pv",
         "song", "songs", "full", "music", "the", "and", "from", "feat", "ft",
         "featuring", "with", "new", "latest", "free", "download", "remaster",
         "remastered", "explicit", "clean", "bonus", "track", "deluxe", "original",
@@ -967,7 +998,7 @@ object TrackMatcher {
 
     /** Trailing labels an upload hangs on a title with no brackets to hold them. */
     private val TRAILING_NOISE = setOf(
-        "song", "songs", "video", "audio", "lyrics", "lyric", "lyrical",
+        "song", "songs", "video", "audio", "lyrics", "lyric", "lyrical", "clip", "mv", "pv",
         "official", "full", "hd", "hq", "4k", "mp3", "ost", "soundtrack",
     )
 

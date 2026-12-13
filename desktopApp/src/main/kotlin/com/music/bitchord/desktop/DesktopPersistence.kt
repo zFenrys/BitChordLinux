@@ -279,6 +279,7 @@ class DesktopPersistence internal constructor(internal val preferences: Preferen
         song.localDateModifiedSeconds?.toString().orEmpty(),
         song.sourceQuality.orEmpty(),
         song.isExplicit?.toString().orEmpty(),
+        song.isAudioOnlyVideo.toString(),
     ).joinToString(DELIMITER, transform = ::encode)
 
     private fun decodeSong(value: String): Song? {
@@ -304,6 +305,7 @@ class DesktopPersistence internal constructor(internal val preferences: Preferen
             localDateModifiedSeconds = fields.getOrNull(15)?.toLongOrNull(),
             sourceQuality = fields.getOrNull(16)?.ifBlank { null },
             isExplicit = fields.getOrNull(17)?.toBooleanStrictOrNull(),
+            isAudioOnlyVideo = fields.getOrNull(18)?.toBooleanStrictOrNull() ?: false,
         )
     }
 
@@ -376,6 +378,7 @@ private fun DesktopPlaylist.toPreferenceLine(): String = listOf(
             song.localDateModifiedSeconds?.toString().orEmpty(),
             song.sourceQuality.orEmpty(),
             song.isExplicit?.toString().orEmpty(),
+            song.isAudioOnlyVideo.toString(),
         ).joinToString("|", transform = { field ->
             Base64.getUrlEncoder().withoutPadding().encodeToString(field.toByteArray(StandardCharsets.UTF_8))
         })

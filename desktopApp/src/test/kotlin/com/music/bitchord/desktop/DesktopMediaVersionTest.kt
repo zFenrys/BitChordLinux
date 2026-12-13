@@ -33,6 +33,28 @@ class DesktopMediaVersionTest {
         assertEquals("video-id", changed.current?.videoId)
     }
 
+    @Test fun audioOnlyFallbackKeepsTheSameUploadAndCanSwitchBack() {
+        val video = Song("video-id", "Video", "Artist", null, isVideo = true, queueEntryId = "entry")
+        val audioOnly = video.copy(isVideo = false, isVideoOrigin = true, isAudioOnlyVideo = true)
+        val queue = DesktopQueue(listOf(video))
+
+        val switched = assertNotNull(queue.withMediaVersion(video, audioOnly))
+        val current = assertNotNull(switched.current)
+        assertEquals("video-id", current.videoId)
+        assertFalse(current.isVideo)
+        assertTrue(current.isAudioOnlyVideo)
+        assertEquals("entry", current.queueEntryId)
+
+        val restored = assertNotNull(
+            switched.withMediaVersion(
+                current,
+                current.copy(isVideo = true, isAudioOnlyVideo = false),
+            ),
+        )
+        assertTrue(assertNotNull(restored.current).isVideo)
+        assertFalse(assertNotNull(restored.current).isAudioOnlyVideo)
+    }
+
     @Test fun staleOrUnchangedLookupCannotReplaceQueue() {
         val audio = Song("audio", "Song", "Artist", null)
         val video = audio.copy(videoId = "video", isVideo = true)

@@ -3523,9 +3523,14 @@ internal fun BitChordDesktopApp(
                     return@launch
                 }
                 val replacement = updated.current ?: return@launch
-                // Only update the queue and history when the audio-thread handoff has succeeded.
-                // Keeping the existing session prevents an audible stop during the network lookup.
-                val changed = withContext(Dispatchers.IO) {
+                // A same-id switch is only a presentation change: the video
+                // upload's own stream keeps playing, now without video (or
+                // with it again). Reopening the decoder would risk an audible
+                // interruption for no benefit.
+                val changed = replacement.videoId == original.videoId || withContext(Dispatchers.IO) {
+                    // Only update the queue and history when the audio-thread
+                    // handoff has succeeded. Keeping the existing session
+                    // prevents an audible stop during the network lookup.
                     playbackEngine.switchVersion(original.videoId, replacement)
                 }
                 if (!changed) {

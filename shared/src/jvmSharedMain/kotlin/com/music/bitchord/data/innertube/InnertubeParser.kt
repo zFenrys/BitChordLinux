@@ -1214,6 +1214,24 @@ object InnertubeParser {
             .o("watchEndpointMusicConfig").s("musicVideoType") == "MUSIC_VIDEO_TYPE_ATV"
 
     /**
+     * The other half of YouTube's own Song/Video pair for [videoId], when the
+     * watch response carries one. This is authoritative in a way searching by
+     * title cannot be: upload titles such as
+     * `LiSA『ブラックボックス』MUSiC CLiP` do not textually resemble the
+     * catalogue row, yet YouTube still knows exactly which song it promotes.
+     */
+    fun parseWatchCounterpart(root: JsonElement, videoId: String, preferAudio: Boolean): Song? {
+        val halves = collectRenderers(root, "playlistPanelVideoWrapperRenderer")
+            .map(::wrapperRenderers)
+            .firstOrNull { rows -> rows.any { it.s("videoId") == videoId } }
+            ?: return null
+        val renderer = halves.firstOrNull {
+            it.s("videoId") != videoId && it.isAudioTrack() == preferAudio
+        } ?: return null
+        return watchQueueSong(renderer)?.copy(isVideo = !preferAudio, isVideoOrigin = true)
+    }
+
+    /**
      * Tracks of a watch queue (`next` response) — the AutoPlay radio mix.
      *
      * With [preferAudio], a row YouTube pairs with its other version — an
@@ -1245,35 +1263,39 @@ object InnertubeParser {
         collectRenderers(root, "playlistPanelVideoRenderer").forEach { found ->
             val foundId = found.s("videoId") ?: return@forEach
             if (foundId in dropped) return@forEach
-            val renderer = replacements[foundId] ?: found
-            val videoId = renderer.s("videoId") ?: return@forEach
-            val title = renderer.o("title").runs()
-            if (title.isBlank()) return@forEach
-            // The byline packs artist, views and likes into one run list; only
-            // the leading runs before the first bullet are the credit.
-            val bylineRuns = renderer.o("longBylineText").a("runs").orEmpty()
-            val byline = bylineRuns.map { it.s("text").orEmpty() }
-            val artist = byline.takeWhile { !it.contains("•") }.joinToString("").trim()
-            // Those same runs link out to the artist and album pages, which is
-            // how a track started from the queue knows where it came from.
-            val credits = creditsOf(bylineRuns)
-            out[videoId] = Song(
-                videoId = videoId,
-                title = title,
-                artist = artist,
-                thumbnailUrl = renderer.o("thumbnail").a("thumbnails").best(),
-                durationText = renderer.o("lengthText").runs().takeIf { it.isNotBlank() },
-                artistId = credits.artistId,
-                artists = completeArtistCredits(artist.orEmpty(), credits.artists),
-                albumId = credits.albumId,
-                albumName = credits.albumName,
-                // A catalogue track is credited "Artist • Album • Year"; the
-                // matching music video is "Artist • 417M views • 2.4M likes".
-                isVideo = byline.any { it.contains("views", ignoreCase = true) },
-                isExplicit = renderer.hasExplicitBadge(),
-            )
+            val song = watchQueueSong(replacements[foundId] ?: found) ?: return@forEach
+            out[song.videoId] = song
         }
         return out.values.toList()
+    }
+
+    private fun watchQueueSong(renderer: JsonObject): Song? {
+        val videoId = renderer.s("videoId") ?: return null
+        val title = renderer.o("title").runs()
+        if (title.isBlank()) return null
+        // The byline packs artist, views and likes into one run list; only
+        // the leading runs before the first bullet are the credit.
+        val bylineRuns = renderer.o("longBylineText").a("runs").orEmpty()
+        val byline = bylineRuns.map { it.s("text").orEmpty() }
+        val artist = byline.takeWhile { !it.contains("•") }.joinToString("").trim()
+        // Those same runs link out to the artist and album pages, which is
+        // how a track started from the queue knows where it came from.
+        val credits = creditsOf(bylineRuns)
+        return Song(
+            videoId = videoId,
+            title = title,
+            artist = artist,
+            thumbnailUrl = renderer.o("thumbnail").a("thumbnails").best(),
+            durationText = renderer.o("lengthText").runs().takeIf { it.isNotBlank() },
+            artistId = credits.artistId,
+            artists = completeArtistCredits(artist.orEmpty(), credits.artists),
+            albumId = credits.albumId,
+            albumName = credits.albumName,
+            // A catalogue track is credited "Artist • Album • Year"; the
+            // matching music video is "Artist • 417M views • 2.4M likes".
+            isVideo = byline.any { it.contains("views", ignoreCase = true) },
+            isExplicit = renderer.hasExplicitBadge(),
+        )
     }
 
     /**
