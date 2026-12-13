@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Force a version (e.g. 1.10.3). Empty = the next one."
+        description: "Force a stable version (e.g. 1.10.1.1). Empty = the next fork release."
         required: false
         type: string
 
@@ -38,25 +38,39 @@ jobs:
           FORCED: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          LAST=$(git tag -l | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+          # Versioning: .release-base is the upstream BitChord version this fork
+          # is based on (e.g. 1.10.1). Fork releases append a counter:
+          # 1.10.1.1, 1.10.1.2, ... When upstream is synced to a newer base,
+          # update .release-base and the counter restarts (1.10.4.1).
+          # Test builds use the next stable version plus a unique suffix,
+          # e.g. 1.10.1.2-test.123.abc1234, so every artifact is identifiable
+          # and never masquerades as the stable release it precedes.
+          LAST=$(git tag -l | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -1 || true)
           if [ -n "${FORCED:-}" ]; then
-            NEXT="${FORCED#v}"
+            STABLE="${FORCED#v}"
           else
             BASE=$(tr -d '[:space:]' < .release-base)
-            if [ -n "$LAST" ]; then
-              V="${LAST#v}"
-              CAND="${V%.*}.$(( ${V##*.} + 1 ))"
+            [[ "$BASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Bad .release-base '$BASE'"; exit 1; }
+            LAST_FORK=$(git tag -l "v$BASE.*" | grep -E "^v${BASE//./\\.}\.[0-9]+$" | sort -V | tail -1 || true)
+            if [ -n "$LAST_FORK" ]; then
+              COUNTER=$(( ${LAST_FORK##*.} + 1 ))
             else
-              CAND="$BASE"
+              COUNTER=1
             fi
-            NEXT=$(printf '%s\n%s\n' "$BASE" "$CAND" | sort -V | tail -1)
+            STABLE="$BASE.$COUNTER"
           fi
-          [[ "$NEXT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Bad version '$NEXT'"; exit 1; }
-          if git rev-parse -q --verify "refs/tags/v$NEXT" > /dev/null; then
-            echo "Tag v$NEXT already exists"; exit 1
+          [[ "$STABLE" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "Bad version '$STABLE'"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/v$STABLE" > /dev/null; then
+            echo "Tag v$STABLE already exists"; exit 1
           fi
-          echo "Next version: $NEXT (last tag: ${LAST:-none})"
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            NEXT="$STABLE"
+          else
+            NEXT="$STABLE-test.${GITHUB_RUN_NUMBER}.${GITHUB_SHA::7}"
+          fi
+          echo "Build version: $NEXT (next stable: $STABLE, last tag: ${LAST:-none})"
           echo "value=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "stable=$STABLE" >> "$GITHUB_OUTPUT"
           echo "last=$LAST" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v5
@@ -141,8 +155,8 @@ jobs:
           set -euo pipefail
           gh release delete test-latest --yes --cleanup-tag || true
           gh release create test-latest --prerelease --target "$GITHUB_SHA" \
-            --title "Test build ${GITHUB_SHA::7}" \
-            --notes "Automatic build of the test branch at commit ${GITHUB_SHA}. Not a stable release." \
+            --title "Test build $VERSION" \
+            --notes "Automatic build of the test branch at commit ${GITHUB_SHA}. The next stable release will be based on this line; this build itself is not a stable release." \
             "dist/BitChord-$VERSION-linux-x86_64.AppImage" \
             "dist/BitChord-$VERSION-linux-x86_64.rpm" \
             dist/SHA256SUMS
