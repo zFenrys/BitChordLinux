@@ -12,6 +12,7 @@ import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
 import org.freedesktop.dbus.exceptions.DBusExecutionException
 import org.freedesktop.dbus.interfaces.DBusInterface
 import org.freedesktop.dbus.interfaces.Properties
+import org.freedesktop.dbus.messages.DBusSignal
 import org.freedesktop.dbus.types.Variant
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -66,7 +67,42 @@ interface MprisPlayer : DBusInterface {
     fun Seek(offsetUs: Long)
     fun SetPosition(trackId: DBusPath, positionUs: Long)
     fun OpenUri(uri: String)
+
+    /** The position changed discontinuously; clients should re-read Position. */
+    class Seeked(path: String, positionUs: Long) : DBusSignal(path, positionUs)
 }
+
+/** MPRIS Seek is relative: +10s means ten seconds from here, not position 0:10. */
+internal fun mprisSeekTargetMs(currentMs: Long, offsetUs: Long, durationMs: Long): Long {
+    val target = currentMs + offsetUs / 1_000L
+    return if (durationMs > 0L) target.coerceIn(0L, durationMs) else target.coerceAtLeast(0L)
+}
+
+/** MPRIS SetPosition is absolute, and only valid for the track it names. */
+internal fun mprisSetPositionTargetMs(
+    trackMatches: Boolean,
+    positionUs: Long,
+    durationMs: Long,
+): Long? {
+    if (!trackMatches) return null
+    val target = positionUs / 1_000L
+    return if (durationMs > 0L) target.coerceIn(0L, durationMs) else target.coerceAtLeast(0L)
+}
+
+/**
+ * The YouTube video id in a watch/short/embed URL, or null for anything else.
+ * Local file URIs are handled by the playback service, which owns the queue.
+ */
+internal fun mprisYouTubeVideoId(uri: String): String? {
+    val trimmed = uri.trim()
+    val idPattern = Regex("[A-Za-z0-9_-]{6,}")
+    val queryId = Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(trimmed)?.groupValues?.get(1)
+    if (queryId != null && ("youtube.com" in trimmed || "music.youtube.com" in trimmed)) return queryId
+    val pathId = Regex("""(?:youtu\.be/|/shorts/|/embed/|/live/)([A-Za-z0-9_-]{6,})""")
+        .find(trimmed)?.groupValues?.get(1)
+    return pathId?.takeIf { idPattern.matches(it) }
+}
+
 
 /** Publishes the desktop player's state through the standard Linux MPRIS session-bus interfaces. */
 internal class DesktopMprisController(
@@ -81,6 +117,7 @@ internal class DesktopMprisController(
     private val onRateChanged: (Double) -> Unit,
     private val onVolumeChanged: (Double) -> Unit,
     private val onSeek: (Long) -> Unit,
+    private val onOpenUri: (String) -> Unit = {},
 ) {
     private val lock = Any()
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
@@ -100,6 +137,8 @@ internal class DesktopMprisController(
     private var publishedVolume = 1.0
     private var publishedDurationMs = 0L
     private var publishedCapabilities: Map<String, Boolean> = emptyMap()
+    private var canGoNext = false
+    private var canGoPrevious = false
 
     fun start() {
         if (!isLinux() || synchronized(lock) { started }) return
@@ -139,14 +178,53 @@ internal class DesktopMprisController(
         shuffle: Boolean,
         loopStatus: String,
         rate: Double,
+        canGoNext: Boolean = false,
+        canGoPrevious: Boolean = false,
     ) {
         synchronized(lock) {
             state = playback
             this.shuffle = shuffle
             this.loopStatus = loopStatus
             this.rate = rate.coerceIn(0.25, 3.0)
+            this.canGoNext = canGoNext
+            this.canGoPrevious = canGoPrevious
         }
         publish(force = false)
+    }
+
+    /** Relative seek, as MPRIS defines it. */
+    fun seekRelative(offsetUs: Long) {
+        val targetMs = synchronized(lock) {
+            if (state.song == null) return
+            mprisSeekTargetMs(
+                currentMs = videoClockPosition(state, rate.toFloat()),
+                offsetUs = offsetUs,
+                durationMs = durationMs(state.song, state.durationMs),
+            )
+        }
+        onSeek(targetMs)
+        emitSeeked(targetMs)
+    }
+
+    /** Absolute seek, ignored when it names a track that is no longer current. */
+    fun setPosition(trackId: DBusPath, positionUs: Long) {
+        val targetMs = synchronized(lock) {
+            val song = state.song ?: return
+            mprisSetPositionTargetMs(
+                trackMatches = trackId.path == trackPath(song),
+                positionUs = positionUs,
+                durationMs = durationMs(song, state.durationMs),
+            ) ?: return
+        }
+        onSeek(targetMs)
+        emitSeeked(targetMs)
+    }
+
+    private fun emitSeeked(positionMs: Long) {
+        val bus = synchronized(lock) { connection } ?: return
+        runCatching {
+            bus.sendMessage(MprisPlayer.Seeked(MPRIS_OBJECT_PATH, positionMs * 1_000L))
+        }
     }
 
     private fun publish(force: Boolean) {
@@ -239,8 +317,8 @@ internal class DesktopMprisController(
 
     /** The Can* flags that depend on the current track; callers hold [lock]. */
     private fun capabilities(): Map<String, Boolean> = linkedMapOf(
-        "CanGoNext" to (state.song != null),
-        "CanGoPrevious" to (state.song != null),
+        "CanGoNext" to (state.song != null && canGoNext),
+        "CanGoPrevious" to (state.song != null && canGoPrevious),
         "CanPlay" to (state.song != null && state.error == null),
         "CanPause" to (state.song != null),
         "CanSeek" to (state.song != null && durationMs(state.song, state.durationMs) > 0L),
@@ -321,15 +399,12 @@ internal class DesktopMprisController(
 
         override fun PlayPause() = controller.onPlayPause()
 
-        override fun Seek(offsetUs: Long) {
-            controller.onSeek(offsetUs / 1_000L)
-        }
+        override fun Seek(offsetUs: Long) = controller.seekRelative(offsetUs)
 
-        override fun SetPosition(trackId: DBusPath, positionUs: Long) {
-            controller.onSeek(positionUs / 1_000L)
-        }
+        override fun SetPosition(trackId: DBusPath, positionUs: Long) =
+            controller.setPosition(trackId, positionUs)
 
-        override fun OpenUri(uri: String) = Unit
+        override fun OpenUri(uri: String) = controller.onOpenUri(uri)
 
         override fun <A> Get(interfaceName: String, propertyName: String): A =
             controller.property(interfaceName, propertyName) as A

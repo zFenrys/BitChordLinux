@@ -80,6 +80,7 @@ internal fun DesktopBackgroundPlaybackHost(
             onRateChanged = service::rate,
             onVolumeChanged = service::volume,
             onSeek = service::seek,
+            onOpenUri = service::openUri,
         )
     }
     DisposableEffect(mpris) {
@@ -126,9 +127,11 @@ internal fun DesktopBackgroundPlaybackHost(
             }
         }
     }
+    val queue = service.liveQueue.value
     LaunchedEffect(
         playback.song?.videoId, playback.isPlaying, playback.durationMs,
         playback.volume, playback.error, shuffle, repeatMode, rate,
+        queue.index, queue.songs.size, playback.positionMs > 10_000L,
     ) {
         mpris.update(
             playback = service.engine.state.value,
@@ -139,6 +142,8 @@ internal fun DesktopBackgroundPlaybackHost(
                 else -> "None"
             },
             rate = rate.toDouble(),
+            canGoNext = queue.hasNext || (repeatMode == "ALL" && queue.songs.isNotEmpty()),
+            canGoPrevious = queue.hasPrevious || playback.positionMs > 10_000L,
         )
     }
     LaunchedEffect(playback.song?.videoId, playback.isPlaying, playback.durationMs) {

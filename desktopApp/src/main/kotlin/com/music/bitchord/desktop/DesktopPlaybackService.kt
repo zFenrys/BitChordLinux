@@ -1,7 +1,12 @@
 package com.music.bitchord.desktop
 
 import androidx.compose.runtime.mutableStateOf
+import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.model.SearchFilter
+import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import java.io.File
+import java.net.URI
 import com.music.bitchord.playback.PlaybackPosition
 import java.awt.EventQueue
 import kotlinx.coroutines.CancellationException
@@ -272,6 +277,51 @@ internal class DesktopPlaybackService(
     fun seek(positionMs: Long) = transport {
         if (DesktopListenTogether.state.value.controlsLocked) return@transport
         activeUi?.onSeek?.invoke(positionMs) ?: engine.seekTo(positionMs.coerceAtLeast(0L))
+    }
+
+    /**
+     * MPRIS OpenUri: a YouTube Music/YouTube watch URL or a local audio file.
+     * Anything else is ignored rather than guessed at.
+     */
+    fun openUri(uri: String) = transport {
+        if (DesktopListenTogether.state.value.controlsLocked) return@transport
+        val videoId = mprisYouTubeVideoId(uri)
+        if (videoId != null) {
+            scope.launch {
+                val song = listOf(SearchFilter.SONGS, SearchFilter.VIDEOS, SearchFilter.ALL)
+                    .firstNotNullOfOrNull { filter ->
+                        YtMusicRepository.search(videoId, filter).getOrNull()
+                            ?.filterIsInstance<SearchResult.Track>()
+                            ?.firstOrNull { it.song.videoId == videoId }
+                            ?.song
+                    }
+                    ?: Song(
+                        videoId = videoId,
+                        title = "YouTube Music",
+                        artist = "",
+                        thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                    )
+                withContext(Dispatchers.Swing) {
+                    liveQueue.value = DesktopQueue(listOf(song), 0)
+                    adopt(song)
+                }
+            }
+            return@transport
+        }
+        val file = runCatching {
+            val parsed = URI(uri.trim())
+            if (parsed.scheme == "file") File(parsed) else null
+        }.getOrNull()?.takeIf { it.isFile } ?: return@transport
+        val song = Song(
+            videoId = "local:${file.absolutePath}",
+            title = file.nameWithoutExtension,
+            artist = "On This Computer",
+            thumbnailUrl = null,
+            localUri = file.toURI().toString(),
+            localPath = file.absolutePath,
+        )
+        liveQueue.value = DesktopQueue(listOf(song), 0)
+        adopt(song)
     }
 
     fun shuffle(enabled: Boolean) = transport {
