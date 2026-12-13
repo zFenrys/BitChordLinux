@@ -36,6 +36,8 @@ internal fun DesktopBackgroundPlaybackHost(
     val shuffle by service.shuffleState
     val repeatMode by service.repeatState
     val rate by service.rateState
+    val sleepMinutes by DesktopSleepTimer.minutes.collectAsState()
+    val sleepAfterTrack by DesktopSleepTimer.afterTrack.collectAsState()
 
     val tray = remember(service) {
         DesktopStatusNotifierController(
@@ -144,11 +146,24 @@ internal fun DesktopBackgroundPlaybackHost(
         DesktopScrobbling.onPlaybackStateChanged(state)
         DesktopWindowsMedia.publish(state)
     }
-    LaunchedEffect(playback.song?.videoId, playback.isPlaying, playback.volume) {
+    LaunchedEffect(
+        playback.song?.videoId, playback.isPlaying, playback.volume,
+        shuffle, repeatMode, sleepMinutes, sleepAfterTrack,
+    ) {
         val title = service.selectedSong.value?.let { "${it.title} — ${it.artist}" }
             ?: playback.song?.let { "${it.title} — ${it.artist}" }
         tray.update(title, playback.isPlaying, (playback.volume * 100).roundToInt())
-        DesktopTrayMenu.publish(title, playback.isPlaying)
+        DesktopTrayMenu.publish(
+            title = title,
+            playing = playback.isPlaying,
+            shuffle = shuffle,
+            repeatMode = repeatMode,
+            sleepTimerLabel = when {
+                sleepAfterTrack -> "After track"
+                sleepMinutes != null -> "$sleepMinutes min"
+                else -> "Off"
+            },
+        )
     }
     // Fork: a "now playing" notification when the track changes while the window is out of sight.
     val playingNow = androidx.compose.runtime.rememberUpdatedState(playback.isPlaying)
@@ -191,6 +206,39 @@ internal fun DesktopBackgroundPlaybackHost(
             onPlayPause = service::togglePlayPause,
             onNext = service::next,
             onPrevious = service::previous,
+            onToggleShuffle = { service.shuffle(!service.shuffleState.value) },
+            onCycleRepeat = {
+                service.loopStatus(
+                    when (service.repeatState.value) {
+                        "OFF" -> "Playlist"
+                        "ALL" -> "Track"
+                        else -> "None"
+                    },
+                )
+            },
+            onCopyLink = {
+                service.selectedSong.value?.let { song ->
+                    DesktopExternalLinks.copy("https://music.youtube.com/watch?v=${song.videoId}")
+                    DesktopPlayerHost.showMessage("Link copied")
+                }
+            },
+            onCycleSleepTimer = {
+                when {
+                    DesktopSleepTimer.afterTrack.value -> DesktopSleepTimer.cancel()
+                    DesktopSleepTimer.minutes.value == null ->
+                        DesktopSleepTimer.start(DesktopSleepTimer.presets.first())
+                    DesktopSleepTimer.minutes.value == DesktopSleepTimer.presets.last() ->
+                        DesktopSleepTimer.startAfterTrack()
+                    else -> {
+                        val current = DesktopSleepTimer.presets.indexOf(DesktopSleepTimer.minutes.value)
+                        DesktopSleepTimer.start(
+                            DesktopSleepTimer.presets.getOrElse(current + 1) {
+                                DesktopSleepTimer.presets.last()
+                            },
+                        )
+                    }
+                }
+            },
             onOpenPlayer = DesktopWindowVisibility::show,
             onOpenSettings = DesktopWindowVisibility::showSettings,
             onQuit = {

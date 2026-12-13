@@ -23,6 +23,11 @@ internal object DesktopTrayMenu {
     private const val ID_NEXT = 4
     private const val ID_PREVIOUS = 5
     private const val ID_SEPARATOR_MIDDLE = 6
+    private const val ID_SHUFFLE = 11
+    private const val ID_REPEAT = 12
+    private const val ID_COPY_LINK = 13
+    private const val ID_SLEEP_TIMER = 14
+    private const val ID_SEPARATOR_ACTIONS = 15
     private const val ID_OPEN_PLAYER = 7
     private const val ID_SETTINGS = 8
     private const val ID_SEPARATOR_BOTTOM = 9
@@ -32,11 +37,18 @@ internal object DesktopTrayMenu {
 
     private var nowPlaying: String? = null
     private var isPlaying = false
+    private var shuffle = false
+    private var repeatMode = "OFF"
+    private var sleepTimerLabel = "Off"
     private var revision = 1
 
     private var playPause: () -> Unit = {}
     private var next: () -> Unit = {}
     private var previous: () -> Unit = {}
+    private var toggleShuffle: () -> Unit = {}
+    private var cycleRepeat: () -> Unit = {}
+    private var copyLink: () -> Unit = {}
+    private var cycleSleepTimer: () -> Unit = {}
     private var openPlayer: () -> Unit = {}
     private var openSettings: () -> Unit = {}
     private var quit: () -> Unit = {}
@@ -48,6 +60,10 @@ internal object DesktopTrayMenu {
         onPlayPause: () -> Unit,
         onNext: () -> Unit,
         onPrevious: () -> Unit,
+        onToggleShuffle: () -> Unit = {},
+        onCycleRepeat: () -> Unit = {},
+        onCopyLink: () -> Unit = {},
+        onCycleSleepTimer: () -> Unit = {},
         onOpenPlayer: () -> Unit,
         onOpenSettings: () -> Unit,
         onQuit: () -> Unit,
@@ -55,6 +71,10 @@ internal object DesktopTrayMenu {
         playPause = onPlayPause
         next = onNext
         previous = onPrevious
+        toggleShuffle = onToggleShuffle
+        cycleRepeat = onCycleRepeat
+        copyLink = onCopyLink
+        cycleSleepTimer = onCycleSleepTimer
         openPlayer = onOpenPlayer
         openSettings = onOpenSettings
         quit = onQuit
@@ -63,11 +83,23 @@ internal object DesktopTrayMenu {
     fun onLayoutChanged(listener: (Int) -> Unit) = synchronized(lock) { onLayoutChanged = listener }
 
     /** Keeps the menu's text in step with playback; silent when nothing moved. */
-    fun publish(title: String?, playing: Boolean) {
+    fun publish(
+        title: String?,
+        playing: Boolean,
+        shuffle: Boolean = false,
+        repeatMode: String = "OFF",
+        sleepTimerLabel: String = "Off",
+    ) {
         val next = synchronized(lock) {
-            if (title == nowPlaying && playing == isPlaying) return
+            if (title == nowPlaying && playing == isPlaying &&
+                shuffle == this.shuffle && repeatMode == this.repeatMode &&
+                sleepTimerLabel == this.sleepTimerLabel
+            ) return
             nowPlaying = title
             isPlaying = playing
+            this.shuffle = shuffle
+            this.repeatMode = repeatMode
+            this.sleepTimerLabel = sleepTimerLabel
             ++revision
         }
         onLayoutChanged(next)
@@ -93,6 +125,45 @@ internal object DesktopTrayMenu {
             add(Entry(ID_NEXT, label = DesktopStrings["widget_next", "Next"], icon = "media-skip-forward", action = next))
             add(Entry(ID_PREVIOUS, label = DesktopStrings["widget_previous", "Previous"], icon = "media-skip-backward", action = previous))
             add(Entry(ID_SEPARATOR_MIDDLE, separator = true))
+            add(
+                Entry(
+                    ID_SHUFFLE,
+                    label = "Shuffle",
+                    icon = "media-playlist-shuffle",
+                    checked = shuffle,
+                    action = toggleShuffle,
+                ),
+            )
+            add(
+                Entry(
+                    ID_REPEAT,
+                    label = "Repeat: " + when (repeatMode) {
+                        "ALL" -> "All"
+                        "ONE" -> "One"
+                        else -> "Off"
+                    },
+                    icon = "media-playlist-repeat",
+                    action = cycleRepeat,
+                ),
+            )
+            add(
+                Entry(
+                    ID_COPY_LINK,
+                    label = "Copy YouTube Music link",
+                    icon = "edit-copy",
+                    enabled = nowPlaying != null,
+                    action = copyLink,
+                ),
+            )
+            add(
+                Entry(
+                    ID_SLEEP_TIMER,
+                    label = "Sleep timer: $sleepTimerLabel",
+                    icon = "clock",
+                    action = cycleSleepTimer,
+                ),
+            )
+            add(Entry(ID_SEPARATOR_ACTIONS, separator = true))
             add(Entry(ID_OPEN_PLAYER, label = DesktopStrings["widget_open_bitchord", "Open BitChord"], icon = "media-playback-start", action = openPlayer))
             add(Entry(ID_SETTINGS, label = DesktopStrings["settings", "Settings"], icon = "preferences-system", action = openSettings))
             add(Entry(ID_SEPARATOR_BOTTOM, separator = true))
@@ -107,7 +178,7 @@ internal object DesktopTrayMenu {
                 addSeparator()
             } else {
                 add(
-                    java.awt.MenuItem(entry.label).apply {
+                    java.awt.MenuItem(if (entry.checked == true) "✓ ${entry.label}" else entry.label).apply {
                         isEnabled = entry.enabled
                         val action = entry.action
                         if (entry.enabled) addActionListener { EventQueue.invokeLater(action) }
@@ -129,6 +200,7 @@ internal object DesktopTrayMenu {
         val separator: Boolean = false,
         val enabled: Boolean = true,
         val icon: String? = null,
+        val checked: Boolean? = null,
         val action: (() -> Unit)? = null,
     ) {
         /**
@@ -144,6 +216,10 @@ internal object DesktopTrayMenu {
             put("enabled", Variant(enabled))
             put("visible", Variant(true))
             icon?.let { put("icon-name", Variant(it)) }
+            checked?.let {
+                put("toggle-type", Variant("checkmark"))
+                put("toggle-state", Variant(if (it) 1 else 0))
+            }
         }
     }
 
