@@ -2,7 +2,7 @@
 # Builds the Linux packages (RPM + AppImage) into dist/.
 #
 # Usage:
-#   ./build-linux.sh [version]
+#   ./build.sh [version]
 #
 # Versioning follows the fork scheme: .release-base is the upstream BitChord
 # version (e.g. 1.10.1), stable fork releases append a counter (1.10.1.1,

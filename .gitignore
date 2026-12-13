@@ -45,7 +45,7 @@ keystore.properties
 AGENTS.md
 /output/
 
-# Linux packaging scratch (build-linux.sh)
+# Linux packaging scratch (build.sh)
 .build-state
 /dist/
 appimagetool-*.AppImage

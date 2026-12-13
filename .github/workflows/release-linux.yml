@@ -108,7 +108,7 @@ jobs:
           set -euo pipefail
           export PACKAGE_BUILD=$(( 1000 + RUN ))
           for attempt in 1 2 3 4; do
-            if ./build-linux.sh "$VERSION"; then break; fi
+            if ./build.sh "$VERSION"; then break; fi
             if [ "$attempt" = 4 ]; then echo "Build failed after $attempt attempts"; exit 1; fi
             echo "Attempt $attempt failed (probably throttled downloads), retrying in 90s..."
             sleep 90
