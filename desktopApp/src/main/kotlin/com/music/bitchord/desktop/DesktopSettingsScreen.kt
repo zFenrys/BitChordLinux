@@ -459,6 +459,14 @@ internal fun DesktopSettingsScreen(
                 DesktopTheme::updatePitchBlack,
             )
         }
+        if (DesktopKdeAccent.isAvailable) {
+            toggle(
+                "Use KDE accent colour",
+                "Follow the accent colour chosen in KDE Plasma for selections, switches and navigation highlights.",
+                DesktopTheme.useKdeAccent,
+                DesktopTheme::updateUseKdeAccent,
+            )
+        }
         choice(
             FONT.title,
             fontLabel(DesktopFontSettings.mode),

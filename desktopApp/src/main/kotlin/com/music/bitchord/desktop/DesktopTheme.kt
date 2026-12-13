@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 
 /** Follow the OS until the listener explicitly picks a theme. */
 internal enum class DesktopThemeMode(val label: String) {
@@ -24,6 +25,7 @@ internal enum class DesktopThemeMode(val label: String) {
 internal object DesktopTheme {
     private const val KEY = "desktop_theme_mode"
     private const val KEY_PITCH_BLACK = "desktop_pitch_black"
+    private const val KEY_KDE_ACCENT = "desktop_kde_accent"
 
     var mode: DesktopThemeMode by mutableStateOf(
         DesktopThemeMode.fromStored(DesktopPersistence().string(KEY, DesktopThemeMode.SYSTEM.name)),
@@ -39,10 +41,31 @@ internal object DesktopTheme {
     var pitchBlack: Boolean by mutableStateOf(DesktopPersistence().boolean(KEY_PITCH_BLACK, false))
         private set
 
+    /**
+     * Opt-in: follow KDE Plasma's accent colour instead of BitChord's own.
+     * Off by default, and only meaningful where kdeglobals exists.
+     */
+    var useKdeAccent: Boolean by mutableStateOf(DesktopPersistence().boolean(KEY_KDE_ACCENT, false))
+        private set
+
+    private var kdeAccent: Color? by mutableStateOf(
+        if (useKdeAccent) DesktopKdeAccent.read() else null,
+    )
+
     /** Effective theme. Use this for *all* UI decisions, never mode == LIGHT/DARK. */
     val isDark: Boolean get() = resolveDark(mode, systemDark)
     val isLight: Boolean get() = !isDark
-    val palette: DesktopThemePalette get() = resolvePalette(mode, systemDark, pitchBlack)
+    val palette: DesktopThemePalette
+        get() = resolvePalette(mode, systemDark, pitchBlack)
+            .let { base -> if (useKdeAccent) kdeAccent?.let { withAccent(base, it) } ?: base else base }
+
+    /** Replace only the accent-bearing tokens; surfaces keep BitChord's own palette. */
+    internal fun withAccent(base: DesktopThemePalette, accent: Color): DesktopThemePalette =
+        base.copy(
+            accent = accent,
+            onAccent = if (accent.luminance() > 0.45f) Color.Black else Color.White,
+            navAccent = accent,
+        )
 
     /** Pitch black is an explicit Dark-mode option, not a hidden System-mode override. */
     internal fun supportsPitchBlack(choice: DesktopThemeMode): Boolean = choice == DesktopThemeMode.DARK
@@ -78,6 +101,20 @@ internal object DesktopTheme {
         if (pitchBlack == enabled) return
         DesktopPersistence().saveBoolean(KEY_PITCH_BLACK, enabled)
         pitchBlack = enabled
+    }
+
+    fun updateUseKdeAccent(enabled: Boolean) {
+        if (useKdeAccent == enabled) return
+        DesktopPersistence().saveBoolean(KEY_KDE_ACCENT, enabled)
+        useKdeAccent = enabled
+        if (enabled) kdeAccent = DesktopKdeAccent.read()
+    }
+
+    /** Called from the main window's poll while the KDE accent option is on. */
+    fun refreshKdeAccent() {
+        if (!useKdeAccent) return
+        val latest = DesktopKdeAccent.read()
+        if (kdeAccent != latest) kdeAccent = latest
     }
 }
 

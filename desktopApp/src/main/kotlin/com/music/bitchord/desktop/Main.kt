@@ -350,6 +350,14 @@ private fun desktopMain(
                 DesktopTheme.updateSystemDark(withContext(Dispatchers.IO) { DesktopSystemTheme.isDark() })
             }
         }
+        // The KDE accent option follows System Settings changes while open.
+        LaunchedEffect(visible, state.isMinimized, DesktopTheme.useKdeAccent) {
+            if (!visible || state.isMinimized || !DesktopTheme.useKdeAccent) return@LaunchedEffect
+            while (true) {
+                withContext(Dispatchers.IO) { DesktopTheme.refreshKdeAccent() }
+                delay(5_000)
+            }
+        }
         // Update both the opaque AWT surface and Windows' system caption without remounting UI.
         LaunchedEffect(composeWindow, isDarkTheme) {
             val background = if (!isDarkTheme) {
