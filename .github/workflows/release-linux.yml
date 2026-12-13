@@ -114,7 +114,7 @@ jobs:
             sleep 90
           done
           cd dist
-          mv bitchord-*.rpm "BitChord-$VERSION-linux-x86_64.rpm"
+          test -f "BitChord-$VERSION-linux-x86_64.rpm"
           test -f "BitChord-$VERSION-linux-x86_64.AppImage"
           sha256sum "BitChord-$VERSION-linux-x86_64.AppImage" "BitChord-$VERSION-linux-x86_64.rpm" > SHA256SUMS
           ls -lh

@@ -44,3 +44,9 @@ keystore.properties
 # AI agent configuration
 AGENTS.md
 /output/
+
+# Linux packaging scratch (build-linux.sh)
+.build-state
+/dist/
+appimagetool-*.AppImage
+runtime-x86_64-*
