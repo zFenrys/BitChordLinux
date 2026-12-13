@@ -21,6 +21,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.settings.LastPlayerScreen
+import com.music.bitchord.data.settings.PlayerLayout
 import com.music.bitchord.playback.PlaybackPosition
 import com.music.bitchord.ui.player.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +59,9 @@ class DesktopLandscapePlayerTest {
                 override val hideSongStatus = MutableStateFlow(false)
                 override val hideVolumeBar = MutableStateFlow(false)
                 override val syncedLyrics = MutableStateFlow(true)
+                // This test exercises the classic columns; do not inherit the
+                // developer's persisted centered-layout preference.
+                override val playerLayout = MutableStateFlow(PlayerLayout.CLASSIC)
                 override fun setLastPlayerScreen(value: LastPlayerScreen) { lastScreen.value = value }
             }
             override suspend fun canvasFor(song: Song): com.music.bitchord.data.canvas.CanvasArtwork? = null

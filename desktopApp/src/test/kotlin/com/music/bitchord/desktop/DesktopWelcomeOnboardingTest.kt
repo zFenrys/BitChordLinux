@@ -19,36 +19,37 @@ class DesktopWelcomeOnboardingTest {
         }
     }
 
-    @Test fun `welcome appears even if a YouTube and Spotify profile already exists`() =
+    @Test fun `welcome stays disabled even if a YouTube and Spotify profile already exists`() =
         withPreferences { prefs ->
             prefs.put("google_accounts_v1", "existing-account")
             prefs.put("spotify_spdc_token", "existing-session")
             val launch = DesktopWelcomeOnboarding.inspect(prefs, "portable/location-A/v1")
-            assertTrue(launch.showWelcome)
+            assertFalse(launch.showWelcome)
         }
 
-    @Test fun `completed welcome stays hidden on later launches of the same app copy`() =
+    @Test fun `welcome stays hidden before and after completion on the same app copy`() =
         withPreferences { prefs ->
             val first = DesktopWelcomeOnboarding.inspect(prefs, "installed/location-A/v1")
-            assertTrue(first.showWelcome)
+            assertFalse(first.showWelcome)
             DesktopWelcomeOnboarding.complete(prefs, first)
             val second = DesktopWelcomeOnboarding.inspect(prefs, "installed/location-A/v1")
             assertFalse(second.showWelcome)
             assertEquals(first.markerKey, second.markerKey)
         }
 
-    @Test fun `different portable locations get independent first-run welcome`() =
+    @Test fun `different portable locations keep independent markers while welcome is disabled`() =
         withPreferences { prefs ->
             val portableA = DesktopWelcomeOnboarding.inspect(prefs, "C:/Apps/PortableA/BitChord.exe")
             DesktopWelcomeOnboarding.complete(prefs, portableA)
             val portableB = DesktopWelcomeOnboarding.inspect(prefs, "C:/Apps/PortableB/BitChord.exe")
-            assertTrue(portableB.showWelcome)
+            assertFalse(portableB.showWelcome)
+            assertNotEquals(portableA.markerKey, portableB.markerKey)
             DesktopWelcomeOnboarding.complete(prefs, portableB)
             assertFalse(DesktopWelcomeOnboarding.inspect(prefs, "C:/Apps/PortableA/BitChord.exe").showWelcome)
             assertFalse(DesktopWelcomeOnboarding.inspect(prefs, "C:/Apps/PortableB/BitChord.exe").showWelcome)
         }
 
-    @Test fun `reinstalled or updated launcher at the same path gets a new welcome`() {
+    @Test fun `reinstalled or updated launcher gets a new identity without showing welcome`() {
         val executable = Files.createTempFile("bitchord-test-launcher-", ".exe")
         try {
             Files.writeString(executable, "older copy")
@@ -60,7 +61,8 @@ class DesktopWelcomeOnboardingTest {
                 DesktopWelcomeOnboarding.complete(
                     prefs, DesktopWelcomeOnboarding.inspect(prefs, before)
                 )
-                assertTrue(DesktopWelcomeOnboarding.inspect(prefs, after).showWelcome)
+                assertFalse(DesktopWelcomeOnboarding.inspect(prefs, after).showWelcome)
+                assertTrue(DesktopWelcomeOnboarding.inspect(prefs, after, forced = true).showWelcome)
             }
         } finally {
             Files.deleteIfExists(executable)
@@ -86,7 +88,7 @@ class DesktopWelcomeOnboardingTest {
                 )
                 assertEquals(firstIdentity, secondIdentity)
                 val first = DesktopWelcomeOnboarding.inspect(prefs, firstIdentity)
-                assertTrue(first.showWelcome)
+                assertFalse(first.showWelcome)
                 DesktopWelcomeOnboarding.complete(prefs, first)
                 assertFalse(DesktopWelcomeOnboarding.inspect(prefs, secondIdentity).showWelcome)
             } finally {
@@ -109,7 +111,7 @@ class DesktopWelcomeOnboardingTest {
                     appImage.toString(), "/tmp/.mount_new/usr/bin/BitChord", null, null
                 )
                 assertNotEquals(identityBefore, identityAfter)
-                assertTrue(DesktopWelcomeOnboarding.inspect(prefs, identityAfter).showWelcome)
+                assertFalse(DesktopWelcomeOnboarding.inspect(prefs, identityAfter).showWelcome)
                 assertEquals("keep-me", prefs.get("spotify_spdc_token", ""))
             } finally {
                 Files.deleteIfExists(appImage)
@@ -137,10 +139,10 @@ class DesktopWelcomeOnboardingTest {
         assertEquals("0.6", prefs.get("volume", ""))
     }
 
-    @Test fun `old profile-wide completed flag does not skip a new installation`() =
+    @Test fun `old profile-wide completed flag does not enable welcome on a new installation`() =
         withPreferences { prefs ->
             prefs.putBoolean("first_launch_welcome_completed_v1", true)
-            assertTrue(DesktopWelcomeOnboarding.inspect(prefs, "brand-new-installed-copy").showWelcome)
+            assertFalse(DesktopWelcomeOnboarding.inspect(prefs, "brand-new-installed-copy").showWelcome)
         }
 
     @Test fun `opt-in developer preview can show onboarding without resetting accounts`() =

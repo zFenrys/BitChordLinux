@@ -15,6 +15,9 @@ import java.util.prefs.Preferences
  * a newly extracted portable or newly installed launcher show welcome even with old accounts.
  * A subsequent launch of that same copy does not. Replacing the launcher during an update or
  * reinstall gives it a new file identity and a new first-run welcome.
+ *
+ * This fork currently disables that screen (see [WELCOME_ENABLED]); the identity and marker
+ * machinery remains so the policy can change without rebuilding it.
  */
 internal object DesktopWelcomeOnboarding {
     internal data class Launch(val showWelcome: Boolean, val markerKey: String)
@@ -22,6 +25,11 @@ internal object DesktopWelcomeOnboarding {
     private const val PREFERENCES_NODE = "com.music.bitchord.desktop"
     private const val MARKER_PREFIX = "first_run_install_v2_"
     private const val FORCE_WELCOME_ENV = "BITCHORD_SHOW_WELCOME"
+
+    // Fork policy: first-run welcome stays disabled unless explicitly forced
+    // for development. Keep the per-installation marker logic intact so the
+    // screen can be re-enabled by flipping this one flag.
+    private const val WELCOME_ENABLED = false
 
     /** Capture this once in main(), before other services initialize or write preferences. */
     fun inspectStartup(): Launch {
@@ -35,7 +43,8 @@ internal object DesktopWelcomeOnboarding {
     internal fun inspect(preferences: Preferences, identity: String, forced: Boolean = false): Launch {
         val key = markerKey(identity)
         return Launch(
-            showWelcome = forced,
+            showWelcome = forced ||
+                (WELCOME_ENABLED && !preferences.getBoolean(key, false)),
             markerKey = key,
         )
     }

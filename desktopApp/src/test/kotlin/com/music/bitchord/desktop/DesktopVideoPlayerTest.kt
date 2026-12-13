@@ -13,6 +13,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.settings.LastPlayerScreen
 import com.music.bitchord.playback.PlaybackPosition
 import com.music.bitchord.ui.player.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,17 +22,21 @@ import kotlin.test.assertEquals
 
 @OptIn(ExperimentalTestApi::class)
 class DesktopVideoPlayerTest {
-    @Test fun realPlayerUsesOneFullscreenControlAndNoLyricsAcrossReopen() = verify(1440, 900, true)
+    @Test fun realPlayerUsesOneFullscreenControlAndLyricsPanelAcrossReopen() = verify(1440, 900, true)
     @Test fun compactPlayerRetainsDesktopWatchView() = verify(800, 560, false)
 
     private fun verify(width: Int, height: Int, export: Boolean) = runDesktopComposeUiTest(width = width, height = height) {
         var canvasCalls = 0
         val beta = MutableStateFlow(true)
+        val lastScreen = MutableStateFlow(LastPlayerScreen.MAIN)
         val host = object : PlayerHost by DesktopPlayerHost {
             override val musicVideoEnabled = beta
             override val settings = object : PlayerSettingsSource by DesktopPlayerSettings {
                 override val reduceAnimation = MutableStateFlow(true)
                 override val reduceDynamicBlur = MutableStateFlow(true)
+                // Do not inherit or mutate the developer's persisted panel state.
+                override val lastPlayerScreen = lastScreen
+                override fun setLastPlayerScreen(value: LastPlayerScreen) { lastScreen.value = value }
             }
             override suspend fun canvasFor(song: Song): com.music.bitchord.data.canvas.CanvasArtwork? { canvasCalls++; return null }
             @Composable override fun rememberRemoteArtworkUrl(song: Song?): String? = null
@@ -68,9 +73,10 @@ class DesktopVideoPlayerTest {
                 }
             }
             mainClock.advanceTimeBy(500)
-            onNodeWithTag("desktop-video-sidebar").assertIsDisplayed()
+            // Fork: the side panel starts collapsed; Lyrics and queue expand it.
+            onNodeWithTag("desktop-video-sidebar").assertDoesNotExist()
             onNodeWithText("Lyrics").assertDoesNotExist()
-            onNodeWithContentDescription("Lyrics").assertDoesNotExist()
+            onNodeWithContentDescription("Lyrics").assertIsDisplayed()
             onAllNodesWithContentDescription("Toggle fullscreen").assertCountEquals(1)
             onNodeWithContentDescription("Fullscreen").assertDoesNotExist()
             // Validate the real player on compact sizes. The wide test owns lifecycle stress.
@@ -84,25 +90,36 @@ class DesktopVideoPlayerTest {
                 target.parentFile.mkdirs(); javax.imageio.ImageIO.write(output, "png", target)
             }
             if (export) {
+                onNodeWithContentDescription("Lyrics").performClick()
+                mainClock.advanceTimeBy(400)
+                onNodeWithTag("desktop-video-sidebar").assertIsDisplayed()
+                onNodeWithContentDescription("Close lyrics").assertIsDisplayed()
                 onNodeWithContentDescription("Toggle fullscreen").performClick()
                 mainClock.advanceTimeBy(300)
                 onNodeWithTag("desktop-video-sidebar").assertDoesNotExist()
+                onNodeWithContentDescription("Lyrics").assertDoesNotExist()
+                onNodeWithContentDescription("Close lyrics").assertDoesNotExist()
                 onAllNodesWithContentDescription("Toggle fullscreen").assertCountEquals(1)
                 onNodeWithContentDescription("Exit fullscreen").assertDoesNotExist()
                 onNodeWithContentDescription("Toggle fullscreen").performClick()
                 mainClock.advanceTimeBy(300)
+                // Fullscreen closed the lyrics panel; reopen it as the queue.
+                onNodeWithTag("desktop-video-sidebar").assertDoesNotExist()
+                onNodeWithContentDescription("Lyrics").assertIsDisplayed()
+                onNodeWithContentDescription("Up next").performClick()
+                mainClock.advanceTimeBy(400)
                 onNodeWithTag("desktop-video-sidebar").assertIsDisplayed()
                 onNodeWithContentDescription("Minimize player").performClick()
                 mainClock.advanceTimeBy(400)
                 onNodeWithTag("desktop-video-sidebar").assertDoesNotExist()
                 runOnIdle { visible.value = true }
-                mainClock.advanceTimeBy(100)
+                mainClock.advanceTimeBy(400)
                 onNodeWithTag("desktop-video-sidebar").assertIsDisplayed()
                 runOnIdle { beta.value = false }
                 mainClock.advanceTimeBy(300)
                 onNodeWithTag("desktop-video-sidebar").assertDoesNotExist()
                 runOnIdle { beta.value = true }
-                mainClock.advanceTimeBy(300)
+                mainClock.advanceTimeBy(400)
                 onNodeWithTag("desktop-video-sidebar").assertIsDisplayed()
             }
             assertEquals(0, canvasCalls, "A music video must not start another Canvas lookup")
