@@ -327,7 +327,11 @@ class DesktopPlaybackEngine internal constructor(
      */
     suspend fun switchVersion(expectedId: String, replacement: Song): Boolean {
         if (!running.get() || _state.value.song?.videoId != expectedId) return false
-        val live = DesktopMusicSources.resolveLive(replacement, audioQuality).getOrElse { return false }
+        DesktopTrackLog.log("version switch: preparing '${replacement.title}'")
+        val live = DesktopMusicSources.resolveLive(replacement, audioQuality).getOrElse {
+            DesktopTrackLog.log("version switch: could not resolve stream for '${replacement.title}'")
+            return false
+        }
         val prepared = try {
             val snapshot = _state.value
             if (snapshot.song?.videoId != expectedId) return false
@@ -364,7 +368,13 @@ class DesktopPlaybackEngine internal constructor(
         commands += Command.SwitchVersion(expectedId, prepared, ack)
         java.util.concurrent.locks.LockSupport.unpark(thread)
         try {
-            return ack.await()
+            val confirmed = withTimeoutOrNull(5_000L) { ack.await() }
+            if (confirmed == null) {
+                ack.cancel()
+                DesktopTrackLog.log("version switch: audio thread did not confirm handoff")
+                return false
+            }
+            return confirmed
         } catch (cancelled: CancellationException) {
             ack.cancel()
             throw cancelled

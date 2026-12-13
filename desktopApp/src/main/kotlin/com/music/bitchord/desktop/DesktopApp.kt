@@ -3508,9 +3508,21 @@ internal fun BitChordDesktopApp(
         mediaVersionJob = scope.launch {
             mediaVersionSwitching = true
             try {
-                val resolved = withContext(Dispatchers.IO) {
-                    if (original.isVideo) YtMusicRepository.resolveAudio(original)
-                    else YtMusicRepository.resolveVideo(original)
+                DesktopTrackLog.log(
+                    "version switch: looking for ${if (original.isVideo) "audio" else "video"} version of '${original.title}'",
+                )
+                val resolved = withTimeoutOrNull(15_000L) {
+                    withContext(Dispatchers.IO) {
+                        if (original.isVideo) YtMusicRepository.resolveAudio(original)
+                        else YtMusicRepository.resolveVideo(original)
+                    }
+                }
+                if (resolved == null) {
+                    DesktopTrackLog.log("version switch: lookup timed out for '${original.title}'")
+                    if (liveQueue.current === original) {
+                        DesktopPlayerHost.showMessage("Version lookup timed out; current playback continues")
+                    }
+                    return@launch
                 }
                 if (liveQueue.index != slot || liveQueue.current !== original ||
                     activeAccountId != account || !DesktopVideoBeta.enabled.value || DesktopListenTogether.state.value.inParty) return@launch
