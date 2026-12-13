@@ -60,10 +60,22 @@ interface StatusNotifierItem : DBusInterface {
     class NewToolTip(path: String) : DBusSignal(path)
 }
 
+/**
+ * Normalises a StatusNotifier scroll event to wheel notches, positive when
+ * scrolling up. Hosts disagree on the unit: Plasma sends 120 per notch,
+ * while simpler hosts send one step at a time. Horizontal scrolling is not
+ * a volume gesture.
+ */
+internal fun trayScrollNotches(delta: Int, orientation: String): Float {
+    if (delta == 0 || !orientation.equals("vertical", ignoreCase = true)) return 0f
+    return if (kotlin.math.abs(delta) >= 60) delta / 120f else delta.toFloat()
+}
+
 /** Publishes the tray icon and its menu, and keeps both in step with playback. */
 internal class DesktopStatusNotifierController(
     private val onActivate: () -> Unit,
     private val onPlayPause: () -> Unit,
+    private val onVolumeScroll: (Float) -> Unit = {},
 ) {
     private val lock = Any()
     /** The thread the D-Bus work happens on, replaced whenever it has been shut down. */
@@ -79,6 +91,7 @@ internal class DesktopStatusNotifierController(
     private var started = false
     private var nowPlaying: String? = null
     private var playing = false
+    private var volumePercent: Int? = null
 
     /** The app's own logo, rendered once — see [setIcon]. Fallback se i PNG di stato mancano. */
     private var iconPixmaps: List<TrayPixmap> = emptyList()
@@ -176,16 +189,17 @@ internal class DesktopStatusNotifierController(
         }
     }
 
-    fun update(title: String?, isPlaying: Boolean) {
+    fun update(title: String?, isPlaying: Boolean, volumePercent: Int? = null) {
         if (!isLinuxSession()) {
             DesktopAwtTray.update(title, isPlaying)
             return
         }
         val changed = synchronized(lock) {
-            val was = nowPlaying to playing
+            val was = Triple(nowPlaying, playing, this.volumePercent)
             nowPlaying = title
             playing = isPlaying
-            was != (title to isPlaying)
+            this.volumePercent = volumePercent
+            was != Triple(title, isPlaying, volumePercent)
         }
         if (!changed) return
         publishProperties()
@@ -243,7 +257,10 @@ internal class DesktopStatusNotifierController(
         return status.ifEmpty { synchronized(lock) { iconPixmaps } }
     }
 
-    private fun tooltipTitle(): String = synchronized(lock) { nowPlaying } ?: "BitChord"
+    private fun tooltipTitle(): String = synchronized(lock) {
+        val title = nowPlaying ?: "BitChord"
+        volumePercent?.let { "$title · Volume $it%" } ?: title
+    }
 
     private fun itemProperties(): Map<String, Variant<*>> {
         val pixmaps = icons()
@@ -290,7 +307,11 @@ internal class DesktopStatusNotifierController(
          */
         override fun ContextMenu(x: Int, y: Int) = Unit
 
-        override fun Scroll(delta: Int, orientation: String) = Unit
+        /** Wheel over the tray icon: volume, using the player's configured step. */
+        override fun Scroll(delta: Int, orientation: String) {
+            val notches = trayScrollNotches(delta, orientation)
+            if (notches != 0f) owner.onVolumeScroll(notches)
+        }
 
         // The Variant itself, not its value.
         @Suppress("UNCHECKED_CAST")

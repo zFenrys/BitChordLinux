@@ -15,6 +15,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collect
+import kotlin.math.roundToInt
 import kotlin.system.exitProcess
 
 /**
@@ -40,6 +41,17 @@ internal fun DesktopBackgroundPlaybackHost(
         DesktopStatusNotifierController(
             onActivate = DesktopWindowVisibility::show,
             onPlayPause = service::togglePlayPause,
+            onVolumeScroll = { notches ->
+                // Tray notches are positive upwards; Compose scroll deltas
+                // are positive downwards, hence the sign flip. Reusing
+                // DesktopScrollVolume keeps the configured step and the
+                // fractional-notch accumulation identical to the player.
+                DesktopScrollVolume.nudge(
+                    deltaY = -notches,
+                    current = service.engine.state.value.volume,
+                    set = { service.volume(it.toDouble()) },
+                )
+            },
         )
     }
     DisposableEffect(tray, trayEnabled) {
@@ -132,10 +144,10 @@ internal fun DesktopBackgroundPlaybackHost(
         DesktopScrobbling.onPlaybackStateChanged(state)
         DesktopWindowsMedia.publish(state)
     }
-    LaunchedEffect(playback.song?.videoId, playback.isPlaying) {
+    LaunchedEffect(playback.song?.videoId, playback.isPlaying, playback.volume) {
         val title = service.selectedSong.value?.let { "${it.title} — ${it.artist}" }
             ?: playback.song?.let { "${it.title} — ${it.artist}" }
-        tray.update(title, playback.isPlaying)
+        tray.update(title, playback.isPlaying, (playback.volume * 100).roundToInt())
         DesktopTrayMenu.publish(title, playback.isPlaying)
     }
     // Fork: a "now playing" notification when the track changes while the window is out of sight.
