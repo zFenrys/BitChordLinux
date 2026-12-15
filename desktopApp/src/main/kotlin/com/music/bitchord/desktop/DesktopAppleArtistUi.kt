@@ -1,12 +1,18 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.ui.cursor.handCursor
+import com.music.bitchord.ui.cursor.TextButton
+import com.music.bitchord.ui.cursor.clickable
 import com.music.bitchord.desktop.icons.DesktopIcons
+import com.music.bitchord.ui.screens.appleHeadingText
+import com.music.bitchord.ui.components.ArtworkHoverMode
+import com.music.bitchord.ui.components.DESKTOP_SECTION_BOTTOM_PADDING
+import com.music.bitchord.ui.components.DESKTOP_SHELF_SPACING
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -19,7 +25,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,10 +69,17 @@ internal val DesktopAppleSecondary = Color(0xFFAAAAAD)
  * into the range that stays a ground rather than a glare. With nothing to keep,
  * the plain surface comes back.
  */
-internal fun appleArtistWash(argb: Int?): Color {
-    if (argb == null) return DesktopSurface
+internal fun appleArtistWash(
+    argb: Int?,
+    isLightTheme: Boolean = DesktopTheme.isLight,
+    fallbackSurface: Color = DesktopSurface,
+): Color {
+    val darkFallback = if (isLightTheme) Color(0xFF18181A) else fallbackSurface
+    if (argb == null) return darkFallback
     val hsl = FloatArray(3).also { com.music.bitchord.ui.graphics.ColorUtils.colorToHSL(argb, it) }
-    if (hsl[1] < 0.08f) return DesktopSurface
+    if (hsl[1] < 0.08f) {
+        return if (hsl[2] <= 0.16f && !isLightTheme) Color(argb) else darkFallback
+    }
     hsl[1] = hsl[1].coerceIn(0.30f, 0.65f)
     hsl[2] = hsl[2].coerceIn(0.08f, 0.18f)
     return Color(com.music.bitchord.ui.graphics.ColorUtils.HSLToColor(hsl))
@@ -168,10 +180,10 @@ internal fun DesktopAppleArtistHeader(
                     Icon(DesktopIcons.Actions.More, null, tint = Color.White, modifier = Modifier.size(20.dp))
                 }
                 DesktopDropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(text = { Text(DesktopStrings["play", "Play"]) }, onClick = { menu = false; onPlay() })
-                    DropdownMenuItem(text = { Text(DesktopStrings["shuffle", "Shuffle"]) }, onClick = { menu = false; onShuffle() })
+                    DropdownMenuItem(modifier = Modifier.handCursor(), text = { Text(DesktopStrings["play", "Play"]) }, onClick = { menu = false; onPlay() })
+                    DropdownMenuItem(modifier = Modifier.handCursor(), text = { Text(DesktopStrings["shuffle", "Shuffle"]) }, onClick = { menu = false; onShuffle() })
                     if (onToggleFavourite != null) {
-                        DropdownMenuItem(text = { Text(if (favourite == true) DesktopStrings["d_remove_from_favourites", "Remove from Favourites"] else DesktopStrings["d_favourite", "Favourite"]) }, onClick = { menu = false; onToggleFavourite() })
+                        DropdownMenuItem(modifier = Modifier.handCursor(), text = { Text(if (favourite == true) DesktopStrings["d_remove_from_favourites", "Remove from Favourites"] else DesktopStrings["d_favourite", "Favourite"]) }, onClick = { menu = false; onToggleFavourite() })
                     }
                 }
             }
@@ -237,8 +249,14 @@ private fun DesktopAppleArtistButton(size: Int, label: String, enabled: Boolean 
 @Composable
 internal fun DesktopAppleHeading(title: String, modifier: Modifier = Modifier, chevron: Boolean = false) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Text(title, color = DesktopAppleText, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-        if (chevron) Icon(BitChordIcons.ChevronRight, null, tint = DesktopAppleSecondary, modifier = Modifier.padding(start = 3.dp).size(14.dp))
+        Text(
+            appleHeadingText(title),
+            color = DesktopAppleText,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.W800,
+            letterSpacing = 0.25.sp,
+        )
+        if (chevron) Icon(BitChordIcons.ChevronRight, null, tint = DesktopAppleSecondary, modifier = Modifier.padding(start = 4.dp).size(15.dp))
     }
 }
 
@@ -258,7 +276,14 @@ internal fun DesktopAppleSongRow(
                 .clickable(onClick = onClick).contextClick(onOpenMenu),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            DesktopArtwork(song.thumbnailUrl, Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)), px = 160)
+            DesktopArtwork(
+                song.thumbnailUrl,
+                Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)),
+                px = 160,
+                hoverMode = ArtworkHoverMode.DARKEN_AND_PLAY,
+                hovered = hovered,
+                isPlaying = song.hasActivePlayback(),
+            )
             Column(Modifier.weight(1f).padding(start = 16.dp, end = 8.dp)) {
                 Text(song.title, color = DesktopAppleText, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(subtitle, color = DesktopAppleSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -272,13 +297,6 @@ internal fun DesktopAppleSongRow(
         HorizontalDivider(Modifier.padding(start = 56.dp), thickness = 0.5.dp, color = Color.White.copy(alpha = 0.1f))
     }
 }
-
-/** One line of a song shelf: the compact row Apple stacks four to a column. */
-internal data class AppleSongLine(
-    val title: String,
-    val subtitle: String,
-    val artworkUrl: String?,
-)
 
 /**
  * Apple's song shelf — "Best New Songs", a chart, an artist's top songs: the
@@ -295,7 +313,7 @@ internal data class AppleSongLine(
 @Composable
 internal fun DesktopAppleSongGrid(
     title: String,
-    lines: List<AppleSongLine>,
+    lines: List<ShelfItem>,
     onPlay: (Int) -> Unit,
     onOpenMenu: (Int) -> Unit,
     chevron: Boolean = false,
@@ -306,19 +324,39 @@ internal fun DesktopAppleSongGrid(
 ) {
     if (lines.isEmpty()) return
     val columns = lines.mapIndexed { index, line -> index to line }.chunked(rowsPerColumn)
-    Column(Modifier.padding(top = 25.dp, bottom = 5.dp)) {
+    Column(Modifier.padding(top = 6.dp, bottom = DESKTOP_SECTION_BOTTOM_PADDING)) {
         DesktopAppleHeading(
             title,
-            Modifier.padding(horizontal = DesktopPageGutter, vertical = 12.dp)
-                .then(if (onHeadingClick != null) Modifier.clickable { onHeadingClick() } else Modifier),
+            Modifier.padding(horizontal = DesktopPageGutter, vertical = 0.dp)
+                .padding(bottom = 14.dp)
+                .then(
+                    if (onHeadingClick != null) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onHeadingClick,
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
             chevron = chevron,
         )
-        DesktopScrollableRow(gutter = DesktopPageGutter, spacing = 20.dp) {
+        DesktopScrollableRow(gutter = DesktopPageGutter, spacing = DESKTOP_SHELF_SPACING) {
             items(columns) { column ->
                 Column(Modifier.width(columnWidth)) {
-                    column.forEach { (index, line) ->
-                        AppleSongGridLine(line.title, line.subtitle, line.artworkUrl, rowHeight,
-                            onClick = { onPlay(index) }, onOpenMenu = { onOpenMenu(index) })
+                    column.forEachIndexed { rowIdx, (index, line) ->
+                        AppleSongGridLine(
+                            title = line.title,
+                            subtitle = line.subtitle,
+                            artworkUrl = line.thumbnailUrl,
+                            isPlaying = line.hasActivePlayback(),
+                            height = rowHeight,
+                            showTopDivider = rowIdx == 0,
+                            showDivider = rowIdx < column.lastIndex,
+                            onClick = { onPlay(index) },
+                            onOpenMenu = { onOpenMenu(index) },
+                        )
                     }
                 }
             }
@@ -331,35 +369,57 @@ private fun AppleSongGridLine(
     title: String,
     subtitle: String,
     artworkUrl: String?,
+    isPlaying: Boolean,
     height: Dp,
+    showTopDivider: Boolean = false,
+    showDivider: Boolean = false,
     onClick: () -> Unit,
     onOpenMenu: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    Row(
-        Modifier.fillMaxWidth().height(height).hoverable(interaction).desktopHoverFill()
-            .clickable(onClick = onClick).contextClick(onOpenMenu),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(40.dp)) {
-            DesktopArtwork(artworkUrl, Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)), px = 160)
-            if (hovered) {
-                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
-                    Icon(DesktopIcons.Player.Play, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                }
+    Column(Modifier.fillMaxWidth()) {
+        if (showTopDivider) {
+            HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.11f))
+        }
+        Row(
+            Modifier.fillMaxWidth().height(height).hoverable(interaction).desktopHoverFill()
+                .clickable(onClick = onClick).contextClick(onOpenMenu),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DesktopArtwork(
+                artworkUrl,
+                Modifier.size(40.dp).clip(RoundedCornerShape(5.dp)),
+                px = 160,
+                hoverMode = ArtworkHoverMode.DARKEN_AND_PLAY,
+                hovered = hovered,
+                isPlaying = isPlaying,
+            )
+            Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
+                Text(
+                    title,
+                    color = DesktopAppleText,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(subtitle, color = DesktopAppleSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            Icon(
+                DesktopIcons.Actions.More,
+                "Song menu",
+                tint = DesktopAppleSecondary,
+                modifier = Modifier.size(18.dp).clickable(onClick = onOpenMenu),
+            )
         }
-        Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
-            Text(title, color = DesktopAppleText, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, color = DesktopAppleSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (showDivider) {
+            HorizontalDivider(
+                Modifier.padding(start = 52.dp),
+                thickness = 0.5.dp,
+                color = Color.White.copy(alpha = 0.10f),
+            )
         }
-        Icon(
-            DesktopIcons.Actions.More,
-            "Song menu",
-            tint = DesktopAppleSecondary,
-            modifier = Modifier.size(18.dp).clickable(onClick = onOpenMenu),
-        )
     }
 }
 
@@ -383,21 +443,24 @@ internal fun DesktopAppleTopSongs(
     val shown = songs.take(maxSongs)
     val columns = shown.indices.chunked(rowsPerColumn)
     Column(modifier) {
-        DesktopAppleHeading("Top Songs", Modifier.padding(bottom = 15.dp), chevron = true)
+        DesktopAppleHeading("Top Songs", Modifier.padding(bottom = 14.dp), chevron = true)
         BoxWithConstraints {
-            val spacing = 20.dp
+            val spacing = DESKTOP_SHELF_SPACING
             val columnWidth = ((maxWidth - spacing * (columns.size - 1)) / columns.size)
                 .coerceAtLeast(120.dp)
             Row(horizontalArrangement = Arrangement.spacedBy(spacing)) {
                 columns.forEach { column ->
                     Column(Modifier.width(columnWidth)) {
-                        column.forEach { index ->
+                        column.forEachIndexed { rowIdx, index ->
                             val song = shown[index]
                             AppleSongGridLine(
                                 title = song.title,
                                 subtitle = song.albumName ?: song.artist,
                                 artworkUrl = song.thumbnailUrl,
-                                height = 50.dp,
+                                isPlaying = song.hasActivePlayback(),
+                                height = 52.dp,
+                                showTopDivider = rowIdx == 0,
+                                showDivider = rowIdx < column.lastIndex,
                                 onClick = { onPlay(index) },
                                 onOpenMenu = { onOpenMenu(song) },
                             )
@@ -414,7 +477,7 @@ internal fun DesktopAppleLatestRelease(item: ShelfItem, onClick: () -> Unit) {
     Column {
         DesktopAppleHeading("Latest Release")
         Row(Modifier.padding(top = 15.dp).desktopQuietClick(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
-            DesktopArtwork(item.thumbnailUrl, Modifier.size(160.dp).clip(RoundedCornerShape(8.dp)).desktopHoverFill(corner = 8.dp))
+            DesktopArtwork(item.thumbnailUrl, Modifier.size(160.dp).clip(RoundedCornerShape(8.dp)).desktopHoverFill(corner = 8.dp), px = 360)
             Column(Modifier.padding(start = 20.dp, end = 12.dp)) {
                 val year = Regex("\\b(?:19|20)\\d{2}\\b").find(item.subtitle)?.value
                 if (year != null) Text(year, fontSize = 11.sp, color = DesktopAppleSecondary)
@@ -452,7 +515,7 @@ internal fun DesktopAppleShelf(
     if (songGrid) {
         DesktopAppleSongGrid(
             shelf.title,
-            shelf.items.map { AppleSongLine(it.title, it.subtitle, it.thumbnailUrl) },
+            shelf.items,
             onPlay = { onItemClick(shelf.items[it], shelf.title) },
             onOpenMenu = { i -> onItemMenu?.invoke(shelf.items[i]) },
             chevron = more != null,
@@ -475,6 +538,8 @@ internal fun DesktopAppleShelf(
                             .desktopHoverFill().clickable { onItemClick(item, shelf.title) }
                             .then(if (onItemMenu == null) Modifier else Modifier.contextClick { onItemMenu(item) }),
                         px = if (item.isVideo) null else 400,
+                        hoverMode = ArtworkHoverMode.DARKEN_AND_PLAY.takeIf { item.videoId != null },
+                        isPlaying = item.hasActivePlayback(),
                     )
                     Text(item.title, fontSize = 13.sp, color = DesktopAppleText, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         textAlign = if (circles) TextAlign.Center else TextAlign.Start,

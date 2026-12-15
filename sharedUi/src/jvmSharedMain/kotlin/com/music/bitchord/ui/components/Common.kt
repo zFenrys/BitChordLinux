@@ -1,9 +1,19 @@
 package com.music.bitchord.ui.components
 
+import com.music.bitchord.ui.cursor.handCursor
+import com.music.bitchord.ui.cursor.Button
+import com.music.bitchord.ui.cursor.clickable
 import com.music.bitchord.ui.icons.SfStyleIcons
+import com.music.bitchord.ui.screens.LocalDesktopCompactHeadings
 
 import org.jetbrains.compose.resources.painterResource
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.graphicsLayer
@@ -21,7 +31,6 @@ import com.music.bitchord.sharedui.resources.*
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -29,13 +38,15 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.InfiniteTransition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.SwipeToDismissBoxState
@@ -73,10 +84,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -102,8 +113,10 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.music.bitchord.data.model.ROW_ART_PX
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.isMatchPending
 import com.music.bitchord.data.model.isMatchMissing
 import androidx.compose.ui.draw.alpha
@@ -112,7 +125,9 @@ import com.music.bitchord.data.model.artworkAt
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.vector.ImageVector
 
 /**
  * The left and right inset every page's content sits at — the artist page's
@@ -121,32 +136,46 @@ import androidx.compose.foundation.border
  */
 val PAGE_GUTTER = 16.dp
 
+/** Desktop Home and New/Explore page gutter for breathing room against the sidebar and window edge. */
+val DESKTOP_PAGE_GUTTER = 32.dp
+
+/** Active horizontal page gutter: [DESKTOP_PAGE_GUTTER] on desktop, [PAGE_GUTTER] on mobile. */
+@Composable
+fun desktopPageGutter(): Dp =
+    if (com.music.bitchord.ui.screens.LocalDesktopCompactHeadings.current) DESKTOP_PAGE_GUTTER else PAGE_GUTTER
+
+/** Desktop horizontal card gap in Home/Explore shelves. */
+val DESKTOP_SHELF_SPACING = 20.dp
+
+/** Desktop vertical spacing below each Home/Explore shelf. */
+val DESKTOP_SECTION_BOTTOM_PADDING = 36.dp
+
+val DESKTOP_SECTION_HEADER_TOP_PADDING = 6.dp
+val DESKTOP_SECTION_HEADER_BOTTOM_PADDING = 14.dp
+
 /** Artwork hover treatment shared by song rows and square music cards. */
 enum class ArtworkHoverMode {
     DARKEN_ONLY,
     DARKEN_AND_PLAY,
 }
 
-/**
- * Darkens only the artwork when its parent row/card is hovered, with an optional
- * Play glyph that fades in for track rows. The surrounding surface stays clear.
- */
+val LocalReduceTrackMotion = staticCompositionLocalOf { false }
+
+/** Draws a hover affordance or the live playback indicator over the artwork. */
 @Composable
 fun ArtworkHover(
     modifier: Modifier = Modifier,
     shape: Shape,
     mode: ArtworkHoverMode,
     hovered: Boolean? = null,
+    isPlaying: Boolean = false,
+    playIconHeight: Dp = 16.dp,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val locallyHovered by interaction.collectIsHoveredAsState()
     val isHovered = hovered ?: locallyHovered
-    val progress by animateFloatAsState(
-        targetValue = if (isHovered) 1f else 0f,
-        animationSpec = tween(durationMillis = 170),
-        label = "artwork-hover",
-    )
+    val progress = trackHoverProgress(isHovered)
 
     Box(
         modifier = modifier
@@ -155,20 +184,165 @@ fun ArtworkHover(
     ) {
         content()
         Box(
-            Modifier
-                .matchParentSize()
-                .background(Color.Black.copy(alpha = 0.38f * progress)),
+            Modifier.matchParentSize().drawWithContent {
+                drawRect(Color.Black.copy(alpha = 0.38f * progress.value))
+            },
         )
-        if (mode == ArtworkHoverMode.DARKEN_AND_PLAY) {
+        if (isPlaying) {
+            TrackPlayingBars(Modifier.align(Alignment.Center))
+        } else if (mode == ArtworkHoverMode.DARKEN_AND_PLAY) {
             Icon(
-                imageVector = SfStyleIcons.Play,
+                imageVector = SfStyleIcons.ShelfPlay,
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(26.dp)
-                    .alpha(progress),
+                    .size(playIconHeight * (1493f / 1680f), playIconHeight)
+                    .graphicsLayer {
+                        alpha = progress.value
+                        scaleX = 0.9f + 0.1f * progress.value
+                        scaleY = scaleX
+                    },
             )
+        }
+    }
+}
+
+@Composable
+private fun trackHoverProgress(hovered: Boolean) = animateFloatAsState(
+    targetValue = if (hovered) 1f else 0f,
+    animationSpec = tween(durationMillis = if (LocalReduceTrackMotion.current) 0 else 150),
+    label = "track-hover",
+)
+
+@Composable
+fun TrackNumber(
+    number: Int,
+    hovered: Boolean,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+    numberColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    indicatorColor: Color = MaterialTheme.colorScheme.onSurface,
+    numberStyle: TextStyle = MaterialTheme.typography.bodySmall,
+) {
+    val progress = trackHoverProgress(hovered)
+    Box(modifier, contentAlignment = Alignment.Center) {
+        if (isPlaying) {
+            TrackPlayingBars(tint = indicatorColor, onArtwork = false)
+        } else {
+            Text(
+                number.toString(),
+                modifier = Modifier.graphicsLayer { alpha = 1f - progress.value },
+                color = numberColor,
+                style = numberStyle,
+            )
+            Icon(
+                SfStyleIcons.ShelfPlay,
+                contentDescription = null,
+                tint = indicatorColor,
+                modifier = Modifier.size(11.dp, 13.dp).graphicsLayer { alpha = progress.value },
+            )
+        }
+    }
+}
+
+val LocalShelfCollectionPlayback = staticCompositionLocalOf<((ShelfItem) -> Unit)?> { null }
+
+@Composable
+fun shelfCollectionPlay(item: ShelfItem, fallback: () -> Unit): () -> Unit {
+    val playCollection = LocalShelfCollectionPlayback.current
+    val browseId = item.browseId
+    return if (playCollection != null && browseId != null && item.videoId == null &&
+        !browseId.startsWith("UC") && !browseId.startsWith("local:")
+    ) {
+        { playCollection(item) }
+    } else {
+        fallback
+    }
+}
+
+/** Shared desktop artwork play affordance. Larger for a mood station, compact for a shelf or poster. */
+@Composable
+internal fun ShelfPlayButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 30.dp,
+    backgroundAlpha: Float = 0.60f,
+) {
+    Box(
+        modifier.size(size).clip(CircleShape).background(Color.Black.copy(alpha = backgroundAlpha))
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            SfStyleIcons.ShelfPlay,
+            stringResource(Res.string.play),
+            Modifier.size(size * (11f / 30f), size * (12f / 30f)),
+            tint = Color.White,
+        )
+    }
+}
+
+/** Hover actions are scoped to the artwork bounds, independently of the caption or card click. */
+@Composable
+fun ShelfArtwork(
+    modifier: Modifier,
+    shape: Shape,
+    onPlay: () -> Unit,
+    onMore: (() -> Unit)? = null,
+    onOpen: (() -> Unit)? = null,
+    showMore: Boolean = true,
+    isPlaying: Boolean = false,
+    centerPlay: Boolean = false,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var menuOpen by remember { mutableStateOf(false) }
+    val shade by animateFloatAsState(
+        targetValue = if (hovered || menuOpen) 0.30f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "shelf-artwork-hover",
+    )
+    val playLabel = stringResource(Res.string.play)
+    Box(modifier.clip(shape).hoverable(interaction)) {
+        content()
+        Box(Modifier.matchParentSize().background(Color(0xFF282828).copy(alpha = shade)))
+        if (isPlaying) TrackPlayingBars(Modifier.align(Alignment.Center))
+        if (hovered || menuOpen) {
+            ShelfPlayButton(
+                onClick = onPlay,
+                modifier = Modifier.align(if (centerPlay) Alignment.Center else Alignment.BottomStart).padding(8.dp),
+                size = if (centerPlay) 48.dp else 30.dp,
+                backgroundAlpha = if (centerPlay) 0.40f else 0.60f,
+            )
+            if (showMore) {
+                Box(Modifier.align(Alignment.BottomEnd).padding(8.dp)) {
+                    Box(
+                        Modifier.size(30.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.60f))
+                            .clickable(role = Role.Button) {
+                                if (onMore != null) onMore() else menuOpen = true
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(SfStyleIcons.MoreHorizontalRounded, stringResource(Res.string.more), Modifier.size(16.dp), tint = Color.White)
+                    }
+                    if (onMore == null) {
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(modifier = Modifier.handCursor(), text = { Text(playLabel) }, onClick = {
+                                menuOpen = false
+                                onPlay()
+                            })
+                            if (onOpen != null) {
+                                DropdownMenuItem(modifier = Modifier.handCursor(), text = { Text(stringResource(Res.string.card_open)) }, onClick = {
+                                    menuOpen = false
+                                    onOpen()
+                                })
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -289,6 +463,65 @@ private val TRACK_COLUMN_MAX_WIDTH = 400.dp
  */
 fun trackColumnWidth(available: Dp): Dp =
     minOf(available * TRACK_COLUMN_FRACTION, TRACK_COLUMN_MAX_WIDTH)
+
+/**
+ * Breakpoint-driven integer column count for desktop track-list shelves
+ * (Home Recents / Listen again, New Trending).
+ */
+fun desktopTrackColumnCount(available: Dp): Int = when {
+    available >= 1140.dp -> 4
+    available >= 820.dp -> 3
+    else -> 2
+}
+
+/**
+ * Desktop track-column width scaled so an exact integer number of columns fills
+ * 100% of the inner width between [gutter]s with zero clipped peeking columns.
+ */
+fun desktopTrackColumnWidth(available: Dp, gutter: Dp = DESKTOP_PAGE_GUTTER): Dp {
+    val cols = desktopTrackColumnCount(available)
+    val usable = (available - gutter * 2 - DESKTOP_SHELF_SPACING * (cols - 1)).coerceAtLeast(220.dp)
+    return (usable / cols.toFloat()).coerceAtLeast(180.dp)
+}
+
+/**
+ * Breakpoint-driven integer card count for desktop square-card shelves
+ * (Playlists, Find Your Mood, New Releases).
+ */
+fun desktopShelfCardCount(available: Dp): Int = when {
+    available >= 1180.dp -> 6
+    available >= 940.dp -> 5
+    available >= 720.dp -> 4
+    else -> 3
+}
+
+/**
+ * Desktop square-card width scaled so an exact integer number of cards fills
+ * 100% of the inner width between [gutter]s with zero clipped peeking cards.
+ */
+fun desktopShelfCardWidth(available: Dp, gutter: Dp = DESKTOP_PAGE_GUTTER): Dp {
+    val cols = desktopShelfCardCount(available)
+    val usable = (available - gutter * 2 - DESKTOP_SHELF_SPACING * (cols - 1)).coerceAtLeast(150.dp)
+    return (usable / cols.toFloat()).coerceAtLeast(140.dp)
+}
+
+/**
+ * Breakpoint-driven integer card count for desktop 16:9 video shelves.
+ */
+fun desktopVideoCardCount(available: Dp): Int = when {
+    available >= 1160.dp -> 4
+    available >= 860.dp -> 3
+    else -> 2
+}
+
+/**
+ * Desktop 16:9 video card width scaled to fill 100% of the inner width.
+ */
+fun desktopVideoCardWidth(available: Dp, gutter: Dp = DESKTOP_PAGE_GUTTER): Dp {
+    val cols = desktopVideoCardCount(available)
+    val usable = (available - gutter * 2 - DESKTOP_SHELF_SPACING * (cols - 1)).coerceAtLeast(220.dp)
+    return (usable / cols.toFloat()).coerceAtLeast(180.dp)
+}
 
 /** How many cards sit across a library grid row, and how wide each lands. */
 data class LibraryGridSpec(val columns: Int, val cardWidth: Dp)
@@ -518,7 +751,7 @@ private fun QueueSwipeBackground(swipeState: SwipeToDismissBoxState) {
                 }
             }
             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
-            .padding(horizontal = PAGE_GUTTER),
+            .padding(horizontal = desktopPageGutter()),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -583,6 +816,9 @@ private fun SongRowContent(
     // has no match: shown, but not something a tap or a menu can act on.
     val matching = song.isMatchPending
     val unavailable = song.isMatchMissing
+    val desktop = LocalDesktopCompactHeadings.current
+    val showPlayingOnArtwork = (desktop || searchPlayingStyle) && isCurrent && isPlaying
+    val gutter = desktopPageGutter()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -591,7 +827,7 @@ private fun SongRowContent(
             .background(activeBackground, RoundedCornerShape(8.dp))
             .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress, hoverHighlight = false)
             .contextClick(onMore ?: onLongPress)
-            .padding(horizontal = PAGE_GUTTER, vertical = 4.dp),
+            .padding(horizontal = gutter, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (trackNumber != null) {
@@ -602,8 +838,10 @@ private fun SongRowContent(
                 Modifier.width(TRACK_NUMBER_WIDTH).height(52.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (searchPlayingStyle && isCurrent && isPlaying) {
-                    SearchPlayingBars()
+                if (desktop) {
+                    TrackNumber(trackNumber, rowHovered, isCurrent && isPlaying, numberColor = subtitleColor)
+                } else if (searchPlayingStyle && isCurrent && isPlaying) {
+                    TrackPlayingBars()
                 } else if (isCurrent) {
                     Icon(
                         imageVector = if (isPlaying) SfStyleIcons.GraphicEq else SfStyleIcons.Play,
@@ -627,7 +865,8 @@ private fun SongRowContent(
                     .thumbnailBorder(RoundedCornerShape(8.dp)),
                 shape = RoundedCornerShape(8.dp),
                 mode = ArtworkHoverMode.DARKEN_AND_PLAY,
-                hovered = rowHovered,
+                hovered = rowHovered && !matching && !unavailable,
+                isPlaying = showPlayingOnArtwork,
             ) {
                 val remoteUrl = com.music.bitchord.ui.player.rememberRemoteArtworkUrl(song)
                 RetryableAsyncImage(
@@ -637,15 +876,12 @@ private fun SongRowContent(
                     contentScale = if (landscapeArtwork) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
                 )
-                if (searchPlayingStyle && isCurrent && isPlaying) {
-                    SearchPlayingBars(Modifier.align(Alignment.Center))
-                }
             }
         }
         // A number is followed by the page gutter again, so the gap from the
         // screen edge to the number and from the number to the title match,
         // whatever its digit count.
-        Spacer(Modifier.width(if (trackNumber == null) 14.dp else PAGE_GUTTER))
+        Spacer(Modifier.width(if (trackNumber == null) 14.dp else gutter))
         Column(Modifier.weight(1f)) {
             ExplicitSongTitle(
                 song = song,
@@ -676,7 +912,7 @@ private fun SongRowContent(
                 modifier = Modifier.size(20.dp),
             )
         }
-        if (isCurrent && trackNumber == null && !searchPlayingStyle) {
+        if (isCurrent && trackNumber == null && !searchPlayingStyle && !desktop) {
             Spacer(Modifier.width(8.dp))
             Icon(
                 imageVector = if (isPlaying) SfStyleIcons.GraphicEq else SfStyleIcons.Play,
@@ -723,6 +959,7 @@ fun RowMoreButton(
     iconSize: Dp = 20.dp,
     /** Full-width rows may overhang into their page gutter; compact columns must pass 0.dp. */
     outset: Dp = ROW_MORE_OUTSET,
+    icon: ImageVector = SfStyleIcons.MoreVertical,
 ) {
     Box(
         modifier = modifier
@@ -733,7 +970,7 @@ fun RowMoreButton(
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            SfStyleIcons.MoreVertical,
+            icon,
             contentDescription = stringResource(Res.string.more),
             tint = tint,
             modifier = Modifier.size(iconSize),
@@ -757,48 +994,55 @@ fun Modifier.hangIntoGutter(outset: Dp): Modifier = layout { measurable, constra
 
 
 @Composable
-fun SearchPlayingBars(modifier: Modifier = Modifier) {
-    val heights = listOf(0.38f, 0.78f, 0.52f).mapIndexed { index, minimum ->
-        val transition = rememberInfiniteTransition(label = "search playing bar $index")
-        val height by transition.animateFloat(
-            initialValue = minimum,
-            targetValue = 1f - (index * 0.12f),
-            animationSpec = infiniteRepeatable(
-                animation = keyframes {
-                    durationMillis = 520 + index * 130
-                    minimum at 0
-                    1f at (260 + index * 50)
-                    minimum at durationMillis
-                },
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "search bar height $index",
-        )
-        height
-    }
-    // The plate is a fixed square so only the bars move, never the box around them.
+fun TrackPlayingBars(
+    modifier: Modifier = Modifier,
+    tint: Color = Color.White,
+    onArtwork: Boolean = true,
+) {
+    val reducedMotion = LocalReduceTrackMotion.current
+    val transition = if (reducedMotion) null else rememberInfiniteTransition(label = "track-playing")
+    val label = stringResource(Res.string.now_playing)
     Box(
         modifier = modifier
             .size(24.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color.Black.copy(alpha = 0.52f)),
+            .semantics { contentDescription = label }
+            .then(
+                if (onArtwork) Modifier.background(Color.Black.copy(alpha = 0.52f), RoundedCornerShape(6.dp))
+                else Modifier,
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.height(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            heights.forEach { height ->
-                Box(
-                    Modifier
-                        .width(3.dp)
-                        .height(14.dp * height)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White),
-                )
-            }
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            PlayingBar(0.38f, 520, transition, tint)
+            PlayingBar(0.78f, 650, transition, tint)
+            PlayingBar(0.52f, 780, transition, tint)
         }
+    }
+}
+
+@Composable
+private fun PlayingBar(minHeight: Float, period: Int, transition: InfiniteTransition?, tint: Color) {
+    val height = transition?.animateFloat(
+        initialValue = minHeight,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = period
+                minHeight at 0
+                1f at (period / 2)
+                minHeight at period
+            },
+        ),
+        label = "bar-$period",
+    )
+    Canvas(Modifier.size(3.dp, 14.dp)) {
+        val barHeight = size.height * (height?.value ?: minHeight)
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(0f, size.height - barHeight),
+            size = Size(size.width, barHeight),
+            cornerRadius = CornerRadius(size.width / 2),
+        )
     }
 }
 
@@ -878,7 +1122,7 @@ fun SignInBanner(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = PAGE_GUTTER, vertical = 8.dp)
+            .padding(horizontal = desktopPageGutter(), vertical = 8.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -940,7 +1184,7 @@ fun MessageState(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = PAGE_GUTTER + 6.dp, vertical = 48.dp),
+            .padding(horizontal = desktopPageGutter() + 6.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -1064,6 +1308,7 @@ fun RetryableAsyncImage(
         if (activeUrl.isNullOrBlank()) null
         else ImageRequest.Builder(context)
             .data(activeUrl)
+            .precision(Precision.INEXACT)
             .apply { if (attempt > 0) memoryCacheKeyExtra("retry", attempt.toString()) }
             .build()
     }

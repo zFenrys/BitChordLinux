@@ -11,7 +11,9 @@ import java.nio.file.Path
 
 /** Process resident memory, including native audio, images, and renderer allocations. */
 internal object DesktopPageMemoryPolicy {
-    const val TRIM_THRESHOLD_BYTES = 300L * 1_024L * 1_024L
+    // Stay above normal JVM + Skia + native audio baseline so switching tabs
+    // does not constantly evict inactive pages and force full network reloads.
+    const val TRIM_THRESHOLD_BYTES = 650L * 1_024L * 1_024L
     // The active page may have no inactive sibling to evict. Throttle full native/heap
     // trimming to avoid oscillating frame textures or starving playback every 5-second poll.
     const val ACTIVE_PAGE_TRIM_COOLDOWN_NS = 30L * 1_000_000_000L
@@ -27,28 +29,47 @@ internal object DesktopPageMemoryPolicy {
             setOf(DesktopDestination.LISTEN_NOW, DesktopDestination.NEW,
                   DesktopDestination.SEARCH, DesktopDestination.EXPLORE))
 
+    const val WINDOWS_WORKING_SET_TRIM_THRESHOLD_BYTES = 700L * 1_024L * 1_024L
+
+    internal fun shouldTrimWindowsWorkingSet(windowHidden: Boolean): Boolean = windowHidden
+
     fun trimProcessMemory() {
         DesktopArtworkCache.clear()
         DesktopImageLoader.trimMemory()
         // Rely on G1PeriodicGCInterval for incremental heap reclamation instead of forcing
         // a Stop-The-World System.gc() that can cause audio/video stutter.
-        if (System.getProperty("os.name").contains("Linux", ignoreCase = true)) {
-            runCatching { LinuxLibC.instance?.malloc_trim(0L) }
-        }
+        trimNativeMemory(trimWorkingSet = shouldTrimWindowsWorkingSet(windowHidden = true))
     }
 
     /**
-     * Reclaims idle WebView memory on the active page without wiping
+     * Reclaims idle native/WebView/ONNX memory on the active page without wiping
      * the already-capped artwork caches, preventing a re-decode RSS spike & black-thumbnail loop.
      */
-    fun trimNativeHeapOnly() {
+    fun trimNativeHeapOnly(rssBytes: Long = 0L) {
         DesktopPoTokenWebView.trimIfIdle(IDLE_POTOKEN_TRIM_MS)
-        if (System.getProperty("os.name").contains("Linux", ignoreCase = true)) {
-            runCatching { LinuxLibC.instance?.malloc_trim(0L) }
+        DesktopTrackAnalyzer.trimIdleSessions(IDLE_ONNX_TRIM_MS)
+        trimNativeMemory(trimWorkingSet = shouldTrimWindowsWorkingSet(windowHidden = false))
+    }
+
+    private fun trimNativeMemory(trimWorkingSet: Boolean) {
+        val os = System.getProperty("os.name").orEmpty()
+        when {
+            os.contains("Linux", ignoreCase = true) -> {
+                runCatching { LinuxLibC.instance?.malloc_trim(0L) }
+            }
+            trimWorkingSet && os.contains("Windows", ignoreCase = true) -> {
+                // On 16-32 GiB Windows systems, the OS leaves freed/idle pages in the process
+                // Working Set indefinitely. Trimming when hidden or under high RSS returns
+                // unused pages without forcing a Stop-The-World JVM GC.
+                runCatching {
+                    WindowsProcessMemory.instance.EmptyWorkingSet(Kernel32.INSTANCE.GetCurrentProcess())
+                }
+            }
         }
     }
 
     private const val IDLE_POTOKEN_TRIM_MS = 60L * 1_000L
+    private const val IDLE_ONNX_TRIM_MS = 90L * 1_000L
 
     // Do not substitute JVM heap size for resident memory: native allocations are substantial.
     fun processResidentBytes(): Long? = runCatching {
@@ -92,6 +113,7 @@ internal object DesktopPageMemoryPolicy {
 
     private interface WindowsProcessMemory : StdCallLibrary {
         fun GetProcessMemoryInfo(process: WinNT.HANDLE, counters: ProcessCounters, size: Int): Boolean
+        fun EmptyWorkingSet(process: WinNT.HANDLE): Boolean
         companion object {
             val instance: WindowsProcessMemory by lazy {
                 Native.load("psapi", WindowsProcessMemory::class.java, W32APIOptions.DEFAULT_OPTIONS)

@@ -16,6 +16,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.LastPlayerScreen
 import com.music.bitchord.playback.PlaybackPosition
 import com.music.bitchord.ui.player.*
+import com.music.bitchord.data.settings.PlayerLayout
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -32,6 +33,7 @@ class DesktopVideoPlayerTest {
         val host = object : PlayerHost by DesktopPlayerHost {
             override val musicVideoEnabled = beta
             override val settings = object : PlayerSettingsSource by DesktopPlayerSettings {
+                override val playerLayout = MutableStateFlow(PlayerLayout.CLASSIC)
                 override val reduceAnimation = MutableStateFlow(true)
                 override val reduceDynamicBlur = MutableStateFlow(true)
                 // Do not inherit or mutate the developer's persisted panel state.

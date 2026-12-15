@@ -1,5 +1,7 @@
 package com.music.bitchord.ui.player
 
+import com.music.bitchord.ui.cursor.clickable
+import androidx.compose.foundation.clickable as plainClickable
 import com.music.bitchord.ui.icons.BitChordIcons
 
 import com.music.bitchord.ui.icons.SfStyleIcons
@@ -10,10 +12,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.border
+import com.music.bitchord.ui.components.optimizedHazeEffect
 import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -82,7 +83,7 @@ internal fun LyricsProviderSheet(
     if (!drawerFollowsListScroll) {
         PlayerBackHandler(enabled = true, onBack = onDismiss)
         BoxWithConstraints(modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().clickable(
+            Box(Modifier.fillMaxSize().plainClickable(
                 interactionSource = remember { MutableInteractionSource() }, indication = null,
                 onClick = onDismiss,
             ))
@@ -92,9 +93,10 @@ internal fun LyricsProviderSheet(
                     .offset(x = if (LocalCenteredLyrics.current) maxWidth / 4 else 0.dp)
                     .padding(bottom = 42.dp)
                     .width(280.dp).heightIn(max = 420.dp).clip(shape)
-                    .hazeEffect(hazeState) {
+                    .optimizedHazeEffect(hazeState) {
                         blurEnabled = !reduceBlur
                         blurRadius = if (desktop) DesktopMenuGlassStyle.BLUR_RADIUS_DP.dp else 30.dp
+                        noiseFactor = 0f
                         backgroundColor = Color(0xFF1C1C1E)
                         tints = listOf(HazeTint(Color(0xFF1C1C1E).copy(alpha = if (desktop) DesktopMenuGlassStyle.TINT_ALPHA else 0.62f)))
                     }

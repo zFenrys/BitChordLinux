@@ -155,7 +155,10 @@ internal class DesktopCanvasDecoder(
         }
         val status = try {
             avformat_open_input(opened, openTarget, null, options)
-        } finally { av_dict_free(options) }
+        } finally {
+            av_dict_free(options)
+            options.deallocate()
+        }
         if (status < 0 && windowed && wrapper?.source?.unsupportedRange == true) {
             close()
             readDeadline = System.nanoTime() + IO_TIMEOUT_NANOS

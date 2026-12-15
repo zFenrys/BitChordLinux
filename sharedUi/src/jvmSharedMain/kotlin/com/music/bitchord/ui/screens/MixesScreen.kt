@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -37,6 +38,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.ui.components.RetryableAsyncImage
+import com.music.bitchord.ui.components.ShelfArtwork
+import com.music.bitchord.ui.components.shelfCollectionPlay
 import com.music.bitchord.data.model.HEADER_ART_PX
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.KeyedMix
@@ -48,12 +51,18 @@ import com.music.bitchord.sharedui.resources.ic_logo
 import com.music.bitchord.sharedui.resources.mixes_none
 import com.music.bitchord.sharedui.resources.mixes_yours
 import com.music.bitchord.sharedui.resources.retry
+import com.music.bitchord.ui.components.DESKTOP_PAGE_GUTTER
+import com.music.bitchord.ui.components.DESKTOP_SECTION_BOTTOM_PADDING
+import com.music.bitchord.ui.components.DESKTOP_SHELF_SPACING
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.PullToRefresh
 import com.music.bitchord.ui.components.ShelfRow
 import com.music.bitchord.ui.components.SignInBanner
 import com.music.bitchord.ui.components.contextClick
+import com.music.bitchord.ui.components.desktopPageGutter
+import com.music.bitchord.ui.components.desktopShelfCardCount
+import com.music.bitchord.ui.components.desktopShelfCardWidth
 import com.music.bitchord.ui.components.feedSkeleton
 import com.music.bitchord.ui.components.longPressMenuClickable
 import com.music.bitchord.ui.components.thumbnailBorder
@@ -105,6 +114,7 @@ fun MixesScreen(
             if (title != null) {
                 item(key = "title") {
                     val compactHeadings = LocalDesktopCompactHeadings.current
+                    val gutter = desktopPageGutter()
                     Text(
                         text = title,
                         style = if (compactHeadings) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge,
@@ -112,8 +122,8 @@ fun MixesScreen(
                         // Explore's exact spacing, so the heading stays put when
                         // switching between the tabs that carry one.
                         modifier = Modifier.padding(
-                            start = PAGE_GUTTER,
-                            end = PAGE_GUTTER,
+                            start = gutter,
+                            end = gutter,
                             top = if (LocalDesktopIntegratedTitleBar.current) 0.dp else 8.dp,
                             bottom = if (compactHeadings) 8.dp else 14.dp,
                         ),
@@ -178,16 +188,20 @@ private fun StationGrid(
     onItemClick: (ShelfItem) -> Unit,
     onItemLongPress: ((ShelfItem) -> Unit)?,
 ) {
+    val desktop = LocalDesktopCompactHeadings.current
+    val gutter = desktopPageGutter()
+    val spacing = if (desktop) DESKTOP_SHELF_SPACING else TILE_SPACING
+    val bottomPadding = if (desktop) DESKTOP_SECTION_BOTTOM_PADDING else 26.dp
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = PAGE_GUTTER)
-            .padding(bottom = 26.dp),
+            .padding(horizontal = gutter)
+            .padding(bottom = bottomPadding),
     ) {
-        val columns = if (maxWidth >= WIDE_GRID_WIDTH) 6 else 3
-        Column(verticalArrangement = Arrangement.spacedBy(TILE_SPACING)) {
+        val columns = if (desktop) desktopShelfCardCount(maxWidth + gutter * 2) else if (maxWidth >= WIDE_GRID_WIDTH) 6 else 3
+        Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
             items.chunked(columns).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(TILE_SPACING)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(spacing)) {
                     row.forEach { item ->
                         StationTile(
                             item = item,
@@ -223,15 +237,13 @@ private fun StationTile(
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(TILE_CORNER)
-    Box(
-        modifier = modifier
-            .aspectRatio(1f)
-            .clip(shape)
-            .thumbnailBorder(shape)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
-            .contextClick(onLongPress),
-    ) {
+    val desktop = LocalDesktopCompactHeadings.current
+    val tileModifier = modifier.aspectRatio(1f)
+        .thumbnailBorder(shape)
+        .background(MaterialTheme.colorScheme.surfaceVariant, shape)
+        .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress, hoverShape = shape, hoverHighlight = !desktop)
+        .contextClick(onLongPress)
+    val artwork: @Composable BoxScope.() -> Unit = {
         RetryableAsyncImage(
             url = item.thumbnailUrl.artworkAt(TILE_BLUR_ART_PX),
             fallbackUrl = item.thumbnailUrl,
@@ -284,6 +296,11 @@ private fun StationTile(
             )
         }
     }
+    if (desktop) {
+        ShelfArtwork(tileModifier, shape, shelfCollectionPlay(item, onClick), onLongPress, onClick, content = artwork)
+    } else {
+        Box(tileModifier.clip(shape), content = artwork)
+    }
 }
 
 /**
@@ -298,19 +315,27 @@ private fun FeatureCarousel(
     onItemClick: (ShelfItem) -> Unit,
     onItemLongPress: ((ShelfItem) -> Unit)?,
 ) {
-    Column(Modifier.padding(bottom = 26.dp)) {
+    val desktop = LocalDesktopCompactHeadings.current
+    val gutter = desktopPageGutter()
+    val spacing = if (desktop) DESKTOP_SHELF_SPACING else 14.dp
+    val bottomPadding = if (desktop) DESKTOP_SECTION_BOTTOM_PADDING else 26.dp
+    Column(Modifier.padding(bottom = bottomPadding)) {
         SectionHeader(title)
-        ShelfRow(
-            contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            items(items, key = { it.browseId ?: it.title }) { item ->
-                FeatureCard(
-                    item = item,
-                    onClick = { onItemClick(item) },
-                    onLongPress = onItemLongPress?.let { { it(item) } },
-                    modifier = Modifier.width(FEATURE_CARD_WIDTH),
-                )
+        BoxWithConstraints {
+            val cardWidth = if (desktop) desktopShelfCardWidth(maxWidth, gutter) else FEATURE_CARD_WIDTH
+            ShelfRow(
+                modifier = if (desktop) Modifier.padding(horizontal = gutter) else Modifier,
+                contentPadding = if (desktop) PaddingValues(0.dp) else PaddingValues(horizontal = gutter),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+            ) {
+                items(items, key = { it.browseId ?: it.title }) { item ->
+                    FeatureCard(
+                        item = item,
+                        onClick = { onItemClick(item) },
+                        onLongPress = onItemLongPress?.let { { it(item) } },
+                        modifier = Modifier.width(cardWidth),
+                    )
+                }
             }
         }
     }
@@ -326,24 +351,30 @@ private fun FeatureCard(
 ) {
     val palette = rememberArtworkPalette(item.thumbnailUrl, artPx = HEADER_ART_PX)
     val shape = RoundedCornerShape(FEATURE_CORNER)
+    val desktop = LocalDesktopCompactHeadings.current
     Column(
         modifier = modifier
             .clip(shape)
             .thumbnailBorder(shape)
             .background(palette.wash)
-            .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress)
+            .longPressMenuClickable(onClick = onClick, onLongClick = onLongPress, hoverHighlight = !desktop)
             .contextClick(onLongPress),
     ) {
-        RetryableAsyncImage(
-            url = item.thumbnailUrl.artworkAt(HEADER_ART_PX),
-            fallbackUrl = item.thumbnailUrl,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        )
+        val artwork: @Composable BoxScope.() -> Unit = {
+            RetryableAsyncImage(
+                url = item.thumbnailUrl.artworkAt(HEADER_ART_PX),
+                fallbackUrl = item.thumbnailUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),
+            )
+        }
+        val coverModifier = Modifier.fillMaxWidth().aspectRatio(1f)
+        if (desktop) {
+            ShelfArtwork(coverModifier, shape, shelfCollectionPlay(item, onClick), onLongPress, onClick, content = artwork)
+        } else {
+            Box(coverModifier, content = artwork)
+        }
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text(
                 text = item.title,

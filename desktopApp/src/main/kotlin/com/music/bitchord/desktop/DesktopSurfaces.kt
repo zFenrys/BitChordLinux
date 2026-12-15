@@ -1,8 +1,11 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.ui.cursor.handCursor
+import com.music.bitchord.ui.cursor.TextButton
+import com.music.bitchord.ui.cursor.clickable
+import androidx.compose.foundation.clickable as plainClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,7 +38,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -56,6 +58,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.desktop.icons.DesktopIcons
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
@@ -237,7 +241,7 @@ internal fun DesktopFlyoutCard(
         // keyboard focus on a decorative panel that will be removed when the flyout closes.
         Box(
             Modifier.matchParentSize().focusProperties { canFocus = false }
-                .clickable(
+                .plainClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onBackgroundClick,
@@ -252,7 +256,7 @@ internal fun DesktopFlyoutBackdrop(onDismiss: () -> Unit, blockScroll: Boolean =
     Box(
         Modifier.fillMaxSize().background(DesktopScrim)
             .focusProperties { canFocus = false }
-            .clickable(
+            .plainClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss,
@@ -273,11 +277,13 @@ internal fun Modifier.desktopSearchFocus(session: DesktopSearchSession<*>): Modi
     onFocusChanged { if (!it.hasFocus) session.dismissSuggestions() }.focusGroup()
 
 /** Search captures its landing as a sibling, never the subtree containing this effect. */
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 internal fun Modifier.desktopSearchGlass(
     haze: HazeState,
     shape: Shape,
     reduceBlur: Boolean,
+    samplingScale: Float = 0.5f,
 ): Modifier {
     val fill = DesktopSearchFill
     val surface = if (reduceBlur) {
@@ -289,9 +295,10 @@ internal fun Modifier.desktopSearchGlass(
             blurEnabled = true
             backgroundColor = fill
             blurRadius = 32.dp
+            inputScale = HazeInputScale.FixedVisual(samplingScale)
             tints = listOf(HazeTint(fill.copy(alpha = 0.82f)))
             fallbackTint = HazeTint(fill)
-            noiseFactor = 0.02f
+            noiseFactor = 0f
         }
     }
     return clip(shape).then(surface).border(0.5.dp, DesktopBarEdge, shape)
@@ -329,7 +336,7 @@ internal fun DesktopDropdownMenuItem(
         text = text,
         onClick = onClick,
         trailingIcon = trailingIcon,
-        modifier = Modifier.height(40.dp),
+        modifier = Modifier.height(40.dp).handCursor(),
         contentPadding = PaddingValues(horizontal = 12.dp),
     )
 }
@@ -355,7 +362,7 @@ internal fun DesktopDialogFrame(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.5f))
                 .focusProperties { canFocus = false }
-                .clickable(
+                .plainClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss,
@@ -376,7 +383,7 @@ internal fun DesktopDialogFrame(
                 Modifier
                     .matchParentSize()
                     .focusProperties { canFocus = false }
-                    .clickable(
+                    .plainClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {},

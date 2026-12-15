@@ -17,8 +17,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -43,6 +46,8 @@ import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.artworkAt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -104,25 +109,24 @@ fun rememberFullArtworkBlurImage(
     bitmapOverride: ImageBitmap? = null,
 ): ImageBitmap? {
     val context = LocalPlatformContext.current
-    var image by remember(imageUrl) { mutableStateOf(imageUrl?.let(fullBlurCache::get)) }
+    var image by remember(imageUrl) { mutableStateOf(imageUrl?.let(fullArtworkBlurCache::get)) }
 
     LaunchedEffect(imageUrl, artPx, prepare, bitmapOverride) {
         if (!prepare || imageUrl == null || image != null) return@LaunchedEffect
-        val bitmap = bitmapOverride ?: run {
-            val request = ImageRequest.Builder(context)
-                .data(imageUrl.artworkAt(artPx))
-                .size(FULL_BLUR_SOURCE_PX)
-                .forPixelAccess()
-                .build()
-            val result = SingletonImageLoader.get(context).execute(request)
-            (result as? SuccessResult)?.image?.toImageBitmap() ?: return@LaunchedEffect
+        image = fullArtworkBlurCache.prepare(imageUrl) {
+            val bitmap = bitmapOverride ?: run {
+                val request = ImageRequest.Builder(context)
+                    .data(imageUrl.artworkAt(artPx))
+                    .size(FULL_BLUR_SOURCE_PX)
+                    .forPixelAccess()
+                    .build()
+                val result = SingletonImageLoader.get(context).execute(request)
+                (result as? SuccessResult)?.image?.toImageBitmap() ?: return@prepare null
+            }
+            withContext(Dispatchers.Default) {
+                bitmap.fullBlurSized().boxBlurred(FULL_BLUR_PASSES)
+            }
         }
-        val blurred = withContext(Dispatchers.Default) {
-            bitmap.fullBlurSized().boxBlurred(FULL_BLUR_PASSES)
-        }
-        val ready = blurred
-        fullBlurCache[imageUrl] = ready
-        image = ready
     }
     return image
 }
@@ -144,37 +148,135 @@ fun rememberFullArtworkBlurImage(
  * remains in place under the same legibility scrim rather than falling back to
  * the reflected mesh this composable exists to avoid.
  */
+private const val FULL_BLUR_CROSSFADE_MS = 500
+
+private val DesktopBackdropColorFilter by lazy {
+    ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.20f) })
+}
+
+private fun DrawScope.drawDesktopBackdropDepthVignette() {
+    drawRect(
+        brush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0f to Color.Transparent,
+                0.60f to Color.Black.copy(alpha = 0.10f),
+                1f to Color.Black.copy(alpha = 0.28f),
+            ),
+            center = Offset(size.width * 0.5f, size.height * 0.38f),
+            radius = maxOf(size.width, size.height) * 0.78f,
+        ),
+    )
+}
+
+private fun ImageBitmap.meanLuminance(): Float {
+    val pixels = argbPixels()
+    if (pixels.isEmpty()) return 0.3f
+    var sum = 0.0
+    val step = (pixels.size / 256).coerceAtLeast(1)
+    var count = 0
+    var i = 0
+    while (i < pixels.size) {
+        val c = pixels[i]
+        val r = (c shr 16 and 0xFF) / 255.0
+        val g = (c shr 8 and 0xFF) / 255.0
+        val b = (c and 0xFF) / 255.0
+        sum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+        count++
+        i += step
+    }
+    return (sum / count.coerceAtLeast(1)).toFloat().coerceIn(0f, 1f)
+}
+
 @Composable
 fun FullArtworkBlurBackdrop(
     image: ImageBitmap?,
     modifier: Modifier = Modifier,
 ) {
-    val imageAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (image != null) 1f else 0f,
-        animationSpec = tween(320, easing = FastOutSlowInEasing),
-        label = "preparedBackdropImage",
+    val desktop = PlayerPlatform.host.mobileTextChrome
+    val colorFilter = if (desktop) DesktopBackdropColorFilter else null
+    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+
+    var shown by remember { mutableStateOf(image) }
+    var incoming by remember { mutableStateOf<ImageBitmap?>(null) }
+    val fade = remember { Animatable(0f) }
+
+    LaunchedEffect(image, reduceAnimation) {
+        if (image == null) {
+            shown = null
+            incoming = null
+            fade.snapTo(0f)
+            return@LaunchedEffect
+        }
+        incoming?.let { shown = it }
+        incoming = null
+        val current = shown
+        if (image === current) return@LaunchedEffect
+
+        if (current == null || reduceAnimation) {
+            shown = image
+            fade.snapTo(1f)
+            return@LaunchedEffect
+        }
+        incoming = image
+        fade.snapTo(0f)
+        fade.animateTo(1f, tween(FULL_BLUR_CROSSFADE_MS, easing = FastOutSlowInEasing))
+        shown = image
+        incoming = null
+    }
+
+    val targetLuma = remember(image) { image?.meanLuminance() ?: 0.2f }
+    val lumaFactor by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = ((targetLuma - 0.12f) / 0.42f).coerceIn(0f, 1f),
+        animationSpec = if (reduceAnimation) androidx.compose.animation.core.snap()
+        else tween(FULL_BLUR_CROSSFADE_MS, easing = FastOutSlowInEasing),
+        label = "backdropScrimLuma",
     )
+
     Box(modifier = modifier.fillMaxSize().background(FallbackBackdrop)) {
-        image?.let { bitmap ->
+        shown?.let { bitmap ->
             val painter = remember(bitmap) { BitmapPainter(bitmap) }
             Image(
                 painter = painter,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = imageAlpha },
+                colorFilter = colorFilter,
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    scaleX = 1.08f
+                    scaleY = 1.08f
+                },
+            )
+        }
+        incoming?.let { bitmap ->
+            val painter = remember(bitmap) { BitmapPainter(bitmap) }
+            Image(
+                painter = painter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                colorFilter = colorFilter,
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    scaleX = 1.08f
+                    scaleY = 1.08f
+                    alpha = fade.value
+                },
             )
         }
 
-        // Lyrics and queue are dense white foregrounds. Preserve the cover's
-        // colour and layout, but keep bright sleeves from lowering contrast.
+        // Luminance-adaptive legibility scrim: preserves deep, rich color on dark sleeves
+        // while keeping bright/high-key artwork from washing out white text or blended lyrics.
         Canvas(Modifier.fillMaxSize()) {
+            val topAlpha = if (desktop) 0.28f + 0.20f * lumaFactor else 0.16f + 0.18f * lumaFactor
+            val midAlpha = if (desktop) 0.42f + 0.20f * lumaFactor else 0.28f + 0.18f * lumaFactor
+            val botAlpha = if (desktop) 0.56f + 0.18f * lumaFactor else 0.40f + 0.18f * lumaFactor
             drawRect(
                 brush = Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = 0.34f),
-                    0.55f to Color.Black.copy(alpha = 0.48f),
-                    1f to Color.Black.copy(alpha = 0.64f),
+                    0f to Color.Black.copy(alpha = topAlpha),
+                    0.55f to Color.Black.copy(alpha = midAlpha),
+                    1f to Color.Black.copy(alpha = botAlpha),
                 ),
             )
+            if (desktop) {
+                drawDesktopBackdropDepthVignette()
+            }
         }
     }
 }
@@ -332,6 +434,8 @@ fun ArtworkMeshBackdrop(
      */
     flat: Boolean = false,
 ) {
+    val desktop = PlayerPlatform.host.mobileTextChrome
+    val colorFilter = if (desktop) DesktopBackdropColorFilter else null
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
     val reduceDynamicBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     // RenderEffect only; below API 31 `blur` is a no-op. It is not missed here —
@@ -386,10 +490,10 @@ fun ArtworkMeshBackdrop(
             .then(if (canBlur) Modifier.blur(blurRadius) else Modifier),
     ) {
         val seamY = seam.toPx().coerceIn(0f, size.height)
-        shown?.let { drawMesh(it, seamY, alpha = 1f, flat = flat) }
+        shown?.let { drawMesh(it, seamY, alpha = 1f, flat = flat, colorFilter = colorFilter) }
         // Read here rather than in composition: an Animatable read inside a
         // draw lambda invalidates the drawing and leaves composition out of it.
-        incoming?.let { drawMesh(it, seamY, alpha = fade.value, flat = flat) }
+        incoming?.let { drawMesh(it, seamY, alpha = fade.value, flat = flat, colorFilter = colorFilter) }
 
         if (flat) {
             // Starts above the seam, behind the part of the artwork that is
@@ -405,14 +509,25 @@ fun ArtworkMeshBackdrop(
         // more. The old backdrop needed a heavier one because it lightened
         // every colour it drew to a fixed band; these are the sleeve's own,
         // and a sleeve that ends dark should leave a dark screen.
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color.Black.copy(alpha = 0.06f),
-                    Color.Black.copy(alpha = 0.30f),
+        if (desktop) {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to Color.Black.copy(alpha = 0.42f),
+                    0.50f to Color.Black.copy(alpha = 0.54f),
+                    1f to Color.Black.copy(alpha = 0.68f),
                 ),
-            ),
-        )
+            )
+            drawDesktopBackdropDepthVignette()
+        } else {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Black.copy(alpha = 0.32f),
+                        Color.Black.copy(alpha = 0.52f),
+                    ),
+                ),
+            )
+        }
     }
 }
 
@@ -421,7 +536,13 @@ fun ArtworkMeshBackdrop(
  * first row held from there up. Two draws of one small texture, both stretched
  * by the sampler.
  */
-private fun DrawScope.drawMesh(mesh: ArtworkMesh, seamY: Float, alpha: Float, flat: Boolean) {
+private fun DrawScope.drawMesh(
+    mesh: ArtworkMesh,
+    seamY: Float,
+    alpha: Float,
+    flat: Boolean,
+    colorFilter: ColorFilter? = null,
+) {
     if (alpha <= 0.001f) return
     val image = mesh.image
     val width = size.width.roundToInt()
@@ -431,7 +552,7 @@ private fun DrawScope.drawMesh(mesh: ArtworkMesh, seamY: Float, alpha: Float, fl
         // nothing is stretched down it. The edge row itself only shows behind
         // and just under the sleeve, where it lets each column's colour carry
         // on from the art, then gives way to that one colour.
-        drawRect(color = mesh.edge, alpha = alpha)
+        drawRect(color = mesh.edge, alpha = alpha, colorFilter = colorFilter)
         val band = (seamY + size.height * FLAT_BLEND_BELOW_SEAM).coerceAtMost(size.height)
         drawImage(
             image = image,
@@ -440,6 +561,7 @@ private fun DrawScope.drawMesh(mesh: ArtworkMesh, seamY: Float, alpha: Float, fl
             dstOffset = IntOffset.Zero,
             dstSize = IntSize(width, band.roundToInt()),
             alpha = alpha,
+            colorFilter = colorFilter,
             filterQuality = FilterQuality.Low,
         )
         val from = (seamY * FLAT_DARKEN_START).coerceAtMost(band)
@@ -461,6 +583,7 @@ private fun DrawScope.drawMesh(mesh: ArtworkMesh, seamY: Float, alpha: Float, fl
             dstOffset = IntOffset.Zero,
             dstSize = IntSize(width, seamY.roundToInt()),
             alpha = alpha,
+            colorFilter = colorFilter,
             filterQuality = FilterQuality.Low,
         )
     }
@@ -473,6 +596,7 @@ private fun DrawScope.drawMesh(mesh: ArtworkMesh, seamY: Float, alpha: Float, fl
         dstOffset = IntOffset(0, seamY.roundToInt()),
         dstSize = IntSize(width, (size.height - seamY).roundToInt()),
         alpha = alpha,
+        colorFilter = colorFilter,
         filterQuality = FilterQuality.Low,
     )
 }
@@ -515,9 +639,34 @@ private val FallbackBackdrop = Color(0xFF121212)
 private const val FULL_BLUR_SOURCE_PX = 128
 private const val FULL_BLUR_PASSES = 3
 
-/** A handful of recent covers; each entry is only 64 KiB at 128x128 ARGB. */
-private val fullBlurCache = object : LinkedHashMap<String, ImageBitmap>(0, 0.75f, true) {
-    override fun removeEldestEntry(eldest: Map.Entry<String, ImageBitmap>) = size > 8
+private val fullArtworkBlurCache = FullArtworkBlurCache()
+
+/** UI-thread cache for prepared covers. Each 128px ARGB entry is at most 64 KiB. */
+internal class FullArtworkBlurCache {
+    private class Pending {
+        val lock = Mutex()
+        var users = 0
+    }
+
+    private val images = object : LinkedHashMap<String, ImageBitmap>(0, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, ImageBitmap>) = size > 8
+    }
+    private val pending = mutableMapOf<String, Pending>()
+
+    fun get(source: String): ImageBitmap? = images[source]
+
+    suspend fun prepare(source: String, load: suspend () -> ImageBitmap?): ImageBitmap? {
+        images[source]?.let { return it }
+        val work = pending.getOrPut(source, ::Pending)
+        work.users++
+        try {
+            return work.lock.withLock {
+                images[source] ?: load()?.also { images[source] = it }
+            }
+        } finally {
+            if (--work.users == 0) pending.remove(source)
+        }
+    }
 }
 
 /** Keep the existing blur budget when a caller supplies its already-loaded cover. */

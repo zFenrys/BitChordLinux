@@ -1,5 +1,9 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.ui.cursor.Button
+import com.music.bitchord.ui.cursor.OutlinedButton
+import com.music.bitchord.ui.cursor.Switch
+import com.music.bitchord.ui.cursor.TextButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,14 +16,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.material3.Button
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
+import com.music.bitchord.ui.components.DESKTOP_PAGE_GUTTER
 import com.music.bitchord.ui.screens.LibraryGridPage
 import com.music.bitchord.ui.screens.LocalDesktopIntegratedTitleBar
 import com.music.bitchord.sharedui.resources.Res as SharedUiRes
@@ -189,8 +190,8 @@ internal fun DesktopSpotifyLibraryPage(
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(
-                start = 24.dp,
-                end = 24.dp,
+                start = DESKTOP_PAGE_GUTTER,
+                end = DESKTOP_PAGE_GUTTER,
                 top = if (integratedTitleBar) 0.dp else 16.dp,
                 bottom = if (integratedTitleBar) 12.dp else 16.dp,
             ),
@@ -217,7 +218,7 @@ internal fun DesktopSpotifyLibraryPage(
         }
         when {
             !connected -> Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = DESKTOP_PAGE_GUTTER, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
@@ -234,7 +235,7 @@ internal fun DesktopSpotifyLibraryPage(
                 CircularProgressIndicator()
             }
             error != null && playlists.isEmpty() -> Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = DESKTOP_PAGE_GUTTER, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(error, color = MaterialTheme.colorScheme.error)
@@ -248,7 +249,7 @@ internal fun DesktopSpotifyLibraryPage(
                     Text(
                         error,
                         color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = DESKTOP_PAGE_GUTTER, vertical = 4.dp),
                     )
                 }
                 LibraryGridPage(

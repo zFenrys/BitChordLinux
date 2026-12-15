@@ -285,7 +285,7 @@ object YtMusicRepository {
     private const val RECENT_TITLE = "Recents"
 
     /** Enough to scroll through, short of turning the shelf into the history page. */
-    private const val RECENT_LIMIT = 20
+    private const val RECENT_LIMIT = 48
 
     private suspend fun shelvesOf(browseId: String): List<HomeShelf> =
         InnertubeParser.parseHome(Innertube.browse(browseId))
@@ -735,6 +735,10 @@ object YtMusicRepository {
      * first response. The rest arrives behind a page that is by then already
      * being read — see [moreSongs].
      */
+    suspend fun albumHeaderSubtitle(browseId: String): Result<String?> = call("albumHeader:$browseId") {
+        InnertubeParser.parseBrowseHeader(Innertube.browse(browseId))?.subtitle
+    }
+
     suspend fun browseSongs(browseId: String): Result<SongPage> = call("browse:$browseId") {
         val response = Innertube.browse(browseId)
         val page = if (browseId.startsWith("MPREb")) {

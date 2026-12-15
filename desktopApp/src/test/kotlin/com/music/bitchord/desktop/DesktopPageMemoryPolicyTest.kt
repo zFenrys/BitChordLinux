@@ -18,8 +18,8 @@ class DesktopPageMemoryPolicyTest {
             listOf("Library", "Home", "New"), "New", setOf("Home", "New")))
     }
 
-    @Test fun thresholdIsLoweredToPreventMemorySwelling() {
-        assertEquals(300L * 1024L * 1024L, DesktopPageMemoryPolicy.TRIM_THRESHOLD_BYTES)
+    @Test fun thresholdStaysAboveNormalDesktopBaseline() {
+        assertEquals(650L * 1024L * 1024L, DesktopPageMemoryPolicy.TRIM_THRESHOLD_BYTES)
     }
 
     @Test fun noInactivePageTrimIsThrottled() {
@@ -32,5 +32,19 @@ class DesktopPageMemoryPolicyTest {
 
     @Test fun trimProcessMemoryCompletesSafely() {
         DesktopPageMemoryPolicy.trimProcessMemory()
+    }
+
+    @Test fun trimNativeHeapOnlyCompletesSafelyAtLowAndHighRss() {
+        DesktopPageMemoryPolicy.trimNativeHeapOnly(0L)
+        DesktopPageMemoryPolicy.trimNativeHeapOnly(DesktopPageMemoryPolicy.WINDOWS_WORKING_SET_TRIM_THRESHOLD_BYTES)
+    }
+
+    @Test fun windowsWorkingSetIsOnlyTrimmedWhenWindowIsHidden() {
+        kotlin.test.assertFalse(DesktopPageMemoryPolicy.shouldTrimWindowsWorkingSet(windowHidden = false))
+        kotlin.test.assertTrue(DesktopPageMemoryPolicy.shouldTrimWindowsWorkingSet(windowHidden = true))
+    }
+
+    @Test fun trimIdleModulesDoesNotInitializeRuntimeWhenUnused() {
+        DesktopModuleSource.trimIdle()
     }
 }

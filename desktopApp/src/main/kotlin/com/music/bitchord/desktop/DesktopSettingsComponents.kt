@@ -1,5 +1,9 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.ui.cursor.IconButton
+import com.music.bitchord.ui.cursor.clickable
+import com.music.bitchord.ui.cursor.selectable
+import com.music.bitchord.ui.cursor.toggleable
 import com.music.bitchord.desktop.icons.DesktopIcons
 
 import androidx.compose.animation.animateColorAsState
@@ -10,7 +14,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -29,14 +32,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -244,6 +244,8 @@ internal fun DesktopSettingsSwitch(
     enabled: Boolean = true,
     label: String? = null,
     interaction: MutableInteractionSource = remember { MutableInteractionSource() },
+    trackOpacity: Float = 1f,
+    thumbOpacity: Float = 1f,
 ) {
     val reduceMotion by DesktopAppearanceSettings.reduceAnimation.collectAsState()
     val pressed by interaction.collectIsPressedAsState()
@@ -259,8 +261,8 @@ internal fun DesktopSettingsSwitch(
     )
     val dark = DesktopTheme.isDark
     val track by animateColorAsState(
-        if (checked) Color(if (dark) 0xFF30D158 else 0xFF34C759)
-        else Color(0xFF8E8E93).copy(alpha = if (dark) 0.36f else 0.22f),
+        if (checked) Color(if (dark) 0xFF30D158 else 0xFF34C759).copy(alpha = trackOpacity)
+        else Color(0xFF8E8E93).copy(alpha = (if (dark) 0.36f else 0.22f) * trackOpacity),
         animationSpec = if (reduceMotion) snap() else spring(),
         label = "Settings switch track",
     )
@@ -282,7 +284,7 @@ internal fun DesktopSettingsSwitch(
                 translationX = (2.dp.toPx() + 20.dp.toPx() * position) * if (ltr) 1f else -1f
                 transformOrigin = TransformOrigin(if (checked == ltr) 1f else 0f, 0.5f)
                 scaleX = stretch
-            }.size(40.dp, 24.dp).background(Color.White, CircleShape),
+            }.size(40.dp, 24.dp).background(Color.White.copy(alpha = thumbOpacity), CircleShape),
         )
     }
 }

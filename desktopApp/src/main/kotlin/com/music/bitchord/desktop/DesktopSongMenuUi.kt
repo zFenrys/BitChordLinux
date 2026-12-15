@@ -1,17 +1,31 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.ui.cursor.TextButton
+import com.music.bitchord.ui.cursor.clickable
 import com.music.bitchord.desktop.icons.DesktopIcons
 
 import com.music.bitchord.ui.screens.desktopTopScrollFade
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +46,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -52,14 +65,23 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -72,6 +94,7 @@ import androidx.compose.ui.window.PopupProperties
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.ui.icons.BitChordIcons
+import kotlin.math.roundToInt
 
 /** Carries the origin of a row menu without changing the player or other page menus. */
 internal data class DesktopPageSongMenuTarget(val song: Song, val fromHome: Boolean = false)
@@ -98,6 +121,7 @@ internal data class DesktopSongActions(
     val onShare: (Song) -> Unit,
     val onRemoveHistory: ((Song) -> Unit)? = null,
     val onSwitchMediaVersion: (() -> Unit)? = null,
+    val onRemoveFromPlaylist: (() -> Unit)? = null,
 )
 
 /** The "…" beside the player's heart, and the menu it opens. */
@@ -110,10 +134,17 @@ internal fun DesktopSongMenuAnchor(
     onRevertToOriginal: (() -> Unit)?,
     onUpgradeQuality: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    buttonTint: Color = DesktopForeground.copy(alpha = 0.75f),
 ) {
     var open by remember(song.videoId) { mutableStateOf(false) }
+    val anchorId = remember(song.videoId) { Any() }
+    var buttonBounds by remember { mutableStateOf<Rect?>(null) }
     Box(modifier) {
-        DesktopMoreButton(onClick = { open = true })
+        DesktopMoreButton(
+            onClick = { open = true },
+            modifier = Modifier.onGloballyPositioned { buttonBounds = it.boundsInRoot() },
+            tint = buttonTint,
+        )
         if (open) {
             DesktopSongMenuFor(
                 song = song,
@@ -123,6 +154,9 @@ internal fun DesktopSongMenuAnchor(
                 onRevertToOriginal = onRevertToOriginal,
                 onUpgradeQuality = onUpgradeQuality,
                 onDismiss = { open = false },
+                anchor = buttonBounds,
+                overlayAnchor = true,
+                anchorId = anchorId,
             )
         }
     }
@@ -141,6 +175,9 @@ internal fun DesktopSongMenuFor(
     miniPlayerActions: DesktopMiniPlayerMenuActions? = null,
     onAutomixOverview: (() -> Unit)? = null,
     showSleepTimer: Boolean = true,
+    anchor: Rect? = null,
+    overlayAnchor: Boolean = false,
+    anchorId: Any? = null,
 ) {
     val close = onDismiss
     DesktopSongMenu(
@@ -175,9 +212,13 @@ internal fun DesktopSongMenuFor(
         onSwitchMediaVersion = actions.onSwitchMediaVersion?.let { { it(); close() } },
         onDismiss = close,
         onRemoveHistory = actions.onRemoveHistory?.let { remove -> { remove(song); close() } },
+        onRemoveFromPlaylist = actions.onRemoveFromPlaylist?.let { remove -> { remove(); close() } },
         miniPlayerActions = miniPlayerActions,
         onAutomixOverview = onAutomixOverview?.let { { it(); close() } },
         showSleepTimer = showSleepTimer,
+        anchor = anchor,
+        overlayAnchor = overlayAnchor,
+        anchorId = anchorId,
     )
 }
 
@@ -210,10 +251,14 @@ internal fun DesktopSongMenu(
     onShare: () -> Unit,
     onDismiss: () -> Unit,
     onRemoveHistory: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
     onSwitchMediaVersion: (() -> Unit)? = null,
     miniPlayerActions: DesktopMiniPlayerMenuActions? = null,
     onAutomixOverview: (() -> Unit)? = null,
     showSleepTimer: Boolean = true,
+    anchor: Rect? = null,
+    overlayAnchor: Boolean = false,
+    anchorId: Any? = null,
 ) {
     var pickingSleepTimer by remember(song.videoId, showSleepTimer) { mutableStateOf(false) }
     var customTimer by remember(song.videoId, showSleepTimer) { mutableStateOf(false) }
@@ -302,139 +347,174 @@ internal fun DesktopSongMenu(
     // playlist, fetch again, or share a link for.
     val isOffline = song.localUri != null
 
-    DesktopMenuSurface(onDismiss = onDismiss) {
-        if (showSleepTimer && pickingSleepTimer) {
-            DesktopMenuHeader("Sleep timer") { pickingSleepTimer = false }
-            DesktopMenuDivider()
-            DesktopSleepTimer.presets.forEach { minutes ->
-                DesktopMenuRow(
-                    icon = DesktopIcons.Player.SleepTimer,
-                    label = "$minutes minutes",
-                    selected = sleepTimerMinutes == minutes && !sleepAfterTrack,
-                ) { onSleepTimer(minutes) }
-            }
-            DesktopMenuRow(DesktopIcons.Player.SleepTimer, "Custom duration…") { customTimer = true }
-            DesktopMenuRow(
-                icon = DesktopIcons.Player.SleepTimer,
-                label = DesktopStrings["d_end_of_this_track", "End of this track"],
-                selected = sleepAfterTrack,
-                onClick = onSleepAfterTrack,
-            )
-            if (sleepTimerMinutes != null || sleepAfterTrack) {
-                DesktopMenuDivider()
-                DesktopMenuRow(DesktopIcons.Player.SleepTimer, DesktopStrings["d_turn_off", "Turn off"]) { onSleepTimer(null) }
-            }
-            return@DesktopMenuSurface
-        }
-
-        miniPlayerActions?.takeIf { it.hasOverflow }?.let { actions ->
-            DesktopMiniPlayerMenuItems(actions, onDismiss)
-            DesktopMenuDivider()
-        }
-
-        onRemoveHistory?.let { remove ->
-            DesktopMenuRow(DesktopIcons.Player.SleepTimer, "Remove from history", onClick = remove)
-            DesktopMenuDivider()
-        }
-        onSwitchMediaVersion?.let { switch ->
-            DesktopMenuRow(DesktopIcons.Audio.HighQuality,
-                if (song.isVideo) "Switch to audio" else "Watch music video", onClick = switch)
-            DesktopMenuDivider()
-        }
-        // The two are never both offered.
-        (onRevertToOriginal ?: onUpgradeQuality)?.let { action ->
-            DesktopMenuRow(
-                icon = if (onRevertToOriginal != null) DesktopIcons.Actions.Undo else DesktopIcons.Audio.HighQuality,
-                label = if (onRevertToOriginal != null) "Revert to original" else "Upgrade quality",
-                onClick = action,
-            )
-            DesktopMenuDivider()
-        }
-
-        // Mobile's three horizontal actions, using the native BitChord star glyphs.
-        // Ratings stay open so a change can be reverted in the same menu.
-        if (!isOffline) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (signedIn) {
-                    DesktopMenuQuickAction(
-                        if (liked) DesktopIcons.Player.LikeFilled else DesktopIcons.Player.Like,
-                        "Like", liked, Modifier.weight(1f), onToggleLike)
-                    DesktopMenuQuickAction(
-                        if (disliked) DesktopIcons.Player.DislikeFilled else DesktopIcons.Player.Dislike,
-                        "Dislike", disliked, Modifier.weight(1f), onToggleDislike)
+    DesktopMenuSurface(
+        onDismiss = onDismiss,
+        anchor = anchor,
+        overlayAnchor = overlayAnchor,
+        anchorId = anchorId,
+    ) {
+        val reduceAnimation = DesktopAppearanceSettings.reduceAnimation.value
+        AnimatedContent(
+            targetState = showSleepTimer && pickingSleepTimer,
+            transitionSpec = {
+                if (reduceAnimation) {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    val forward = targetState
+                    val slideIn = slideInHorizontally(
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    ) { if (forward) it / 4 else -it / 4 }
+                    val slideOut = slideOutHorizontally(
+                        animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing),
+                    ) { if (forward) -it / 4 else it / 4 }
+                    (slideIn + fadeIn(tween(180))) togetherWith (slideOut + fadeOut(tween(110)))
                 }
-                DesktopMenuQuickAction(
-                    DesktopIcons.Actions.Share, "Share", false, Modifier.weight(1f), onShare)
-            }
-            DesktopMenuDivider()
-        }
-        run {
-            DesktopMenuRow(DesktopIcons.Actions.AddToPlaylist, DesktopStrings["add_to_playlist", "Add to playlist"], onClick = onAddToPlaylist)
-        }
-        if (signedIn || !isOffline) DesktopMenuDivider()
+            },
+            label = "desktop-song-menu-submenu",
+        ) { inSleepTimer ->
+            Column(Modifier.fillMaxWidth()) {
+                if (inSleepTimer) {
+                    DesktopMenuHeader("Sleep timer") { pickingSleepTimer = false }
+                    DesktopMenuDivider()
+                    DesktopSleepTimer.presets.forEach { minutes ->
+                        DesktopMenuRow(
+                            icon = DesktopIcons.Player.SleepTimer,
+                            label = "$minutes minutes",
+                            selected = sleepTimerMinutes == minutes && !sleepAfterTrack,
+                        ) { onSleepTimer(minutes) }
+                    }
+                    DesktopMenuRow(DesktopIcons.Player.SleepTimer, "Custom duration…") { customTimer = true }
+                    DesktopMenuRow(
+                        icon = DesktopIcons.Player.SleepTimer,
+                        label = DesktopStrings["d_end_of_this_track", "End of this track"],
+                        selected = sleepAfterTrack,
+                        onClick = onSleepAfterTrack,
+                    )
+                    if (sleepTimerMinutes != null || sleepAfterTrack) {
+                        DesktopMenuDivider()
+                        DesktopMenuRow(DesktopIcons.Player.SleepTimer, DesktopStrings["d_turn_off", "Turn off"]) { onSleepTimer(null) }
+                    }
+                    return@Column
+                }
 
-        DesktopMenuRow(DesktopIcons.Player.StartRadio, DesktopStrings["start_radio", "Start radio"], onClick = onStartRadio)
-        DesktopMenuRow(DesktopIcons.Actions.PlayNext, DesktopStrings["play_next", "Play next"], onClick = onPlayNext)
-        DesktopMenuRow(DesktopIcons.Actions.PlayLast, DesktopStrings["add_to_queue", "Add to queue"], onClick = onAddToQueue)
+                miniPlayerActions?.takeIf { it.hasOverflow }?.let { actions ->
+                    DesktopMiniPlayerMenuItems(actions, onDismiss)
+                    DesktopMenuDivider()
+                }
 
-        // A saved copy is offered its own way out whatever the track is playing from — a download
-        // being played *is* a local file, and hiding the row there left no way to remove it.
-        // Only starting a new download needs a YouTube identity behind it.
-        when {
-            downloadInProgress -> DesktopMenuRow(
-                icon = DesktopIcons.Actions.Download,
-                label = DesktopStrings["cancel_download", "Cancel download"],
-                busy = true,
-                onClick = onDownload,
-            )
-            downloaded -> DesktopMenuRow(
-                icon = DesktopIcons.Actions.Downloaded,
-                label = DesktopStrings["saved_to_downloads", "Saved to Downloads"],
-                tint = DesktopAccent,
-                value = DesktopStrings["delete", "Delete"],
-                onClick = onRemoveDownload,
-            )
-            !isOffline -> DesktopMenuRow(
-                icon = DesktopIcons.Actions.Download,
-                label = DesktopStrings["download", "Download"],
-                onClick = onDownload,
-            )
-        }
-        val albumId = song.albumId
-        val artistId = song.artistId
-        if ((albumId != null && onOpenAlbum != null) || (artistId != null && onOpenArtist != null)) {
-            DesktopMenuDivider()
-            if (albumId != null && onOpenAlbum != null) {
-                DesktopMenuRow(DesktopIcons.Actions.ViewAlbum, DesktopStrings["open_album", "Open album"], description = song.albumName) { onOpenAlbum(albumId) }
-            }
-            if (artistId != null && onOpenArtist != null) {
-                DesktopMenuRow(DesktopIcons.Actions.ViewArtist, DesktopStrings["open_artist", "Open artist"], description = song.artist) { onOpenArtist(artistId) }
-            }
-        }
+                onRemoveFromPlaylist?.let { remove ->
+                    DesktopMenuRow(
+                        DesktopIcons.Actions.RemoveCircle,
+                        DesktopStrings["d_remove_from_playlist", "Remove from playlist"],
+                        onClick = remove,
+                    )
+                    DesktopMenuDivider()
+                }
+                onRemoveHistory?.let { remove ->
+                    DesktopMenuRow(DesktopIcons.Player.SleepTimer, "Remove from history", onClick = remove)
+                    DesktopMenuDivider()
+                }
+                onSwitchMediaVersion?.let { switch ->
+                    DesktopMenuRow(DesktopIcons.Audio.HighQuality,
+                        if (song.isVideo) "Switch to audio" else "Watch music video", onClick = switch)
+                    DesktopMenuDivider()
+                }
+                // The two are never both offered.
+                (onRevertToOriginal ?: onUpgradeQuality)?.let { action ->
+                    DesktopMenuRow(
+                        icon = if (onRevertToOriginal != null) DesktopIcons.Actions.Undo else DesktopIcons.Audio.HighQuality,
+                        label = if (onRevertToOriginal != null) "Revert to original" else "Upgrade quality",
+                        onClick = action,
+                    )
+                    DesktopMenuDivider()
+                }
 
-        DesktopMenuDivider()
-        DesktopMenuRow(
-            icon = DesktopIcons.Status.Info,
-            label = "Song Info",
-            onClick = { showingSongInfo = true },
-        )
-        if (showSleepTimer || onAutomixOverview != null) {
-            DesktopMenuDivider()
-        }
-        if (showSleepTimer) {
-            DesktopMenuRow(
-                icon = DesktopIcons.Player.SleepTimer,
-                label = DesktopStrings["sleep_timer", "Sleep timer"],
-                value = sleepTimerLabel(sleepTimerMinutes, sleepAfterTrack),
-            ) { pickingSleepTimer = true }
-        }
-        if (onAutomixOverview != null) {
-            DesktopMenuRow(
-                icon = DesktopIcons.Audio.GraphicEq,
-                label = DesktopStrings["automix_overview", "Automix overview"],
-                onClick = onAutomixOverview,
-            )
+                // Mobile's three horizontal actions, using the native BitChord star glyphs.
+                // Ratings stay open so a change can be reverted in the same menu.
+                if (!isOffline) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (signedIn) {
+                            DesktopMenuQuickAction(
+                                if (liked) DesktopIcons.Player.LikeFilled else DesktopIcons.Player.Like,
+                                "Like", liked, Modifier.weight(1f), onToggleLike)
+                            DesktopMenuQuickAction(
+                                if (disliked) DesktopIcons.Player.DislikeFilled else DesktopIcons.Player.Dislike,
+                                "Dislike", disliked, Modifier.weight(1f), onToggleDislike)
+                        }
+                        DesktopMenuQuickAction(
+                            DesktopIcons.Actions.Share, "Share", false, Modifier.weight(1f), onShare)
+                    }
+                    DesktopMenuDivider()
+                }
+                run {
+                    DesktopMenuRow(DesktopIcons.Actions.AddToPlaylist, DesktopStrings["add_to_playlist", "Add to playlist"], onClick = onAddToPlaylist)
+                }
+                if (signedIn || !isOffline) DesktopMenuDivider()
+
+                DesktopMenuRow(DesktopIcons.Player.StartRadio, DesktopStrings["start_radio", "Start radio"], onClick = onStartRadio)
+                DesktopMenuRow(DesktopIcons.Actions.PlayNext, DesktopStrings["play_next", "Play next"], onClick = onPlayNext)
+                DesktopMenuRow(DesktopIcons.Actions.PlayLast, DesktopStrings["add_to_queue", "Add to queue"], onClick = onAddToQueue)
+
+                // A saved copy is offered its own way out whatever the track is playing from — a download
+                // being played *is* a local file, and hiding the row there left no way to remove it.
+                // Only starting a new download needs a YouTube identity behind it.
+                when {
+                    downloadInProgress -> DesktopMenuRow(
+                        icon = DesktopIcons.Actions.Download,
+                        label = DesktopStrings["cancel_download", "Cancel download"],
+                        busy = true,
+                        onClick = onDownload,
+                    )
+                    downloaded -> DesktopMenuRow(
+                        icon = DesktopIcons.Actions.Downloaded,
+                        label = DesktopStrings["saved_to_downloads", "Saved to Downloads"],
+                        tint = DesktopAccent,
+                        value = DesktopStrings["delete", "Delete"],
+                        onClick = onRemoveDownload,
+                    )
+                    !isOffline -> DesktopMenuRow(
+                        icon = DesktopIcons.Actions.Download,
+                        label = DesktopStrings["download", "Download"],
+                        onClick = onDownload,
+                    )
+                }
+                val albumId = song.albumId
+                val artistId = song.artistId
+                if ((albumId != null && onOpenAlbum != null) || (artistId != null && onOpenArtist != null)) {
+                    DesktopMenuDivider()
+                    if (albumId != null && onOpenAlbum != null) {
+                        DesktopMenuRow(DesktopIcons.Actions.ViewAlbum, DesktopStrings["open_album", "Open album"], description = song.albumName) { onOpenAlbum(albumId) }
+                    }
+                    if (artistId != null && onOpenArtist != null) {
+                        DesktopMenuRow(DesktopIcons.Actions.ViewArtist, DesktopStrings["open_artist", "Open artist"], description = song.artist) { onOpenArtist(artistId) }
+                    }
+                }
+
+                DesktopMenuDivider()
+                DesktopMenuRow(
+                    icon = DesktopIcons.Status.Info,
+                    label = "Song Info",
+                    onClick = { showingSongInfo = true },
+                )
+                if (showSleepTimer || onAutomixOverview != null) {
+                    DesktopMenuDivider()
+                }
+                if (showSleepTimer) {
+                    DesktopMenuRow(
+                        icon = DesktopIcons.Player.SleepTimer,
+                        label = DesktopStrings["sleep_timer", "Sleep timer"],
+                        value = sleepTimerLabel(sleepTimerMinutes, sleepAfterTrack),
+                    ) { pickingSleepTimer = true }
+                }
+                if (onAutomixOverview != null) {
+                    DesktopMenuRow(
+                        icon = DesktopIcons.Audio.GraphicEq,
+                        label = DesktopStrings["automix_overview", "Automix overview"],
+                        onClick = onAutomixOverview,
+                    )
+                }
+            }
         }
     }
 }
@@ -483,7 +563,7 @@ internal fun DesktopMiniPlayerMenuItems(
             enabled = actions.enabled,
         ) { dispatch(actions.onOpenPip) }
         DesktopMenuRow(
-            icon = DesktopIcons.Status.Info,
+            icon = DesktopIcons.Player.NowPlayingDetails,
             label = "Now playing details",
             selected = actions.sidePanel == DesktopSidePanel.DETAILS,
         ) { dispatch(actions.onOpenDetails) }
@@ -515,6 +595,7 @@ internal data class DesktopCollectionMenuActions(
     val playlistStale: Boolean = false,
     /** Throws the whole-collection download away; offered when one exists. */
     val onRemovePlaylistDownload: (() -> Unit)? = null,
+    val onAlbumInfo: (() -> Unit)? = null,
 )
 
 @Composable
@@ -564,6 +645,9 @@ internal fun DesktopCollectionContextMenu(
         actions.onShare?.let { share ->
             DesktopMenuRow(DesktopIcons.Actions.Share, "Share") { onDismiss(); share() }
         }
+        actions.onAlbumInfo?.let { info ->
+            DesktopMenuRow(DesktopIcons.Status.Info, DesktopStrings["album_info", "Album Info"]) { onDismiss(); info() }
+        }
         if (actions.onRename != null || actions.onDelete != null) {
             DesktopMenuDivider()
             actions.onRename?.let { rename ->
@@ -571,6 +655,51 @@ internal fun DesktopCollectionContextMenu(
             }
             actions.onDelete?.let { delete ->
                 DesktopMenuRow(DesktopIcons.Actions.Delete, "Delete playlist") { onDismiss(); delete() }
+            }
+        }
+    }
+}
+
+/** Album information is available from the release overflow menu. */
+@Composable
+internal fun DesktopAlbumInfoDialog(
+    title: String,
+    artist: String,
+    metadata: String,
+    description: String?,
+    releaseDate: String?,
+    copyright: String?,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        DesktopDialogFrame(onDismiss = onDismiss, maxWidth = 480.dp) {
+            DesktopDialogHeading(DesktopStrings["album_info", "Album Info"])
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 22.dp, end = 22.dp, top = 14.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = DesktopForeground)
+                if (artist.isNotBlank()) Text(artist, style = MaterialTheme.typography.bodyLarge, color = DesktopForeground)
+                if (metadata.isNotBlank()) Text(metadata, style = MaterialTheme.typography.bodySmall, color = DesktopSecondary)
+                releaseDate?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = DesktopSecondary) }
+                description?.let {
+                    HorizontalDivider(thickness = 0.5.dp, color = DesktopCardEdge)
+                    Text(it, style = MaterialTheme.typography.bodyMedium, color = DesktopForeground)
+                }
+                copyright?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = DesktopSecondary) }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text(DesktopStrings["done", "Done"], color = DesktopAccent)
+                }
             }
         }
     }
@@ -598,12 +727,26 @@ internal fun DesktopPlaylistDownloadRowMenu(
 
 /** An unmatched Spotify row offers a real resolution action, not broken YouTube verbs. */
 @Composable
-internal fun DesktopSpotifyPendingSongMenu(onResolveAndPlay: () -> Unit) {
+internal fun DesktopSpotifyPendingSongMenu(
+    buttonTint: Color = DesktopForeground.copy(alpha = 0.75f),
+    onResolveAndPlay: () -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
+    val anchorId = remember { Any() }
+    var buttonBounds by remember { mutableStateOf<Rect?>(null) }
     Box {
-        DesktopMoreButton(onClick = { open = true })
+        DesktopMoreButton(
+            onClick = { open = true },
+            modifier = Modifier.onGloballyPositioned { buttonBounds = it.boundsInRoot() },
+            tint = buttonTint,
+        )
         if (open) {
-            DesktopMenuSurface(onDismiss = { open = false }) {
+            DesktopMenuSurface(
+                onDismiss = { open = false },
+                anchor = buttonBounds,
+                overlayAnchor = true,
+                anchorId = anchorId,
+            ) {
                 DesktopMenuRow(DesktopIcons.Player.Play, "Find & play on YouTube Music") {
                     open = false
                     onResolveAndPlay()
@@ -632,6 +775,8 @@ internal fun DesktopMenuSurface(
     modifier: Modifier = Modifier,
     anchor: Rect? = null,
     maxHeight: Dp = 520.dp,
+    overlayAnchor: Boolean = false,
+    anchorId: Any? = null,
     content: @Composable () -> Unit,
 ) {
     val menuScrollState = rememberScrollState()
@@ -655,15 +800,14 @@ internal fun DesktopMenuSurface(
                 anchor = bounds,
                 onDismiss = { latestDismiss.value() },
                 content = menuContent,
-                keepAdjacent = anchor != null,
+                keepAdjacent = anchor != null && !overlayAnchor,
+                overlayAnchor = overlayAnchor,
+                anchorId = anchorId,
             ))
         })
         DisposableEffect(portal, owner) {
             onDispose {
-                if (portal.entry.value?.owner === owner) {
-                    portal.entry.value = null
-                    portal.onClosed()
-                }
+                portal.requestClose(owner, fromDispose = true)
             }
         }
     } else Popup(
@@ -673,6 +817,72 @@ internal fun DesktopMenuSurface(
     ) { menuContent() }
 }
 
+private fun lerpFloat(start: Float, end: Float, fraction: Float): Float =
+    start + (end - start) * fraction
+
+private class MorphGlassShape(
+    private val morph: DesktopMenuMorphState,
+    private val fullRadiusPx: Float,
+) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val radius = if (morph.settled && !morph.isClosing) {
+            fullRadiusPx
+        } else {
+            lerpFloat(morph.startRadiusPx, fullRadiusPx, morph.radiusProgress)
+        }.coerceIn(0f, minOf(size.width, size.height) / 2f)
+        return Outline.Rounded(
+            RoundRect(
+                left = 0f,
+                top = 0f,
+                right = size.width,
+                bottom = size.height,
+                cornerRadius = CornerRadius(radius, radius),
+            ),
+        )
+    }
+}
+
+private class MorphContentClipShape(
+    private val morph: DesktopMenuMorphState,
+    private val fullRadiusPx: Float,
+) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        if (morph.settled && !morph.isClosing) {
+            val r = fullRadiusPx.coerceIn(0f, minOf(size.width, size.height) / 2f)
+            return Outline.Rounded(RoundRect(0f, 0f, size.width, size.height, CornerRadius(r, r)))
+        }
+        val progress = morph.sizeProgress
+        val startW = morph.startWidthPx
+        val startH = morph.startHeightPx
+        val w = (startW + (size.width - startW) * progress).coerceAtLeast(1f)
+        val h = (startH + (size.height - startH) * progress).coerceAtLeast(1f)
+        val r = lerpFloat(morph.startRadiusPx, fullRadiusPx, morph.radiusProgress).coerceIn(0f, minOf(w, h) / 2f)
+        val left = (size.width - w) * morph.pivotX
+        val top = (size.height - h) * morph.pivotY
+        return Outline.Rounded(RoundRect(left, top, left + w, top + h, CornerRadius(r, r)))
+    }
+}
+
+@Composable
+private fun MenuCardContentColumn(
+    menuScrollState: androidx.compose.foundation.ScrollState,
+    maxHeight: Dp,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            // A menu with every optional row on it is taller than a small window; capped and
+            // scrolled rather than run off the screen.
+            .heightIn(max = maxHeight)
+            .padding(vertical = 6.dp)
+            .desktopTopScrollFade(menuScrollState)
+            .verticalScroll(menuScrollState),
+    ) {
+        content()
+    }
+}
+
 @Composable
 private fun MenuCard(
     menuScrollState: androidx.compose.foundation.ScrollState,
@@ -680,19 +890,85 @@ private fun MenuCard(
     maxHeight: Dp,
     content: @Composable () -> Unit,
 ) {
-    val shape = RoundedCornerShape(16.dp)
-    Box(modifier.widthIn(min = 276.dp, max = 306.dp).desktopMenuGlass(shape)) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                // A menu with every optional row on it is taller than a small window; capped and
-                // scrolled rather than run off the screen.
-                .heightIn(max = maxHeight)
-                .padding(vertical = 4.dp)
-                .desktopTopScrollFade(menuScrollState)
-                .verticalScroll(menuScrollState),
+    val morph = LocalDesktopMenuMorph.current
+    val reduceAnimation = DesktopAppearanceSettings.reduceAnimation.value
+    if (morph == null) {
+        val shape = RoundedCornerShape(DesktopMenuMotion.MENU_CORNER_RADIUS_DP.dp)
+        Box(
+            modifier
+                .widthIn(min = 276.dp, max = 306.dp)
+                .desktopMenuGlass(shape)
+                .animateContentSize(
+                    animationSpec = if (reduceAnimation) snap()
+                    else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                ),
         ) {
-            content()
+            MenuCardContentColumn(menuScrollState, maxHeight, content)
+        }
+        return
+    }
+
+    val density = LocalDensity.current
+    val fullRadiusPx = with(density) { DesktopMenuMotion.MENU_CORNER_RADIUS_DP.dp.toPx() }
+    val glassShape = remember(morph, fullRadiusPx) { MorphGlassShape(morph, fullRadiusPx) }
+    val contentClipShape = remember(morph, fullRadiusPx) { MorphContentClipShape(morph, fullRadiusPx) }
+
+    Layout(
+        modifier = modifier,
+        content = {
+            Box(
+                Modifier
+                    .graphicsLayer { alpha = morph.panelAlpha }
+                    .desktopMenuGlass(glassShape),
+            )
+            val settled = morph.settled && !morph.isClosing
+            Box(
+                Modifier
+                    .widthIn(min = 276.dp, max = 306.dp)
+                    .then(
+                        if (settled) {
+                            Modifier.animateContentSize(
+                                animationSpec = if (reduceAnimation) snap()
+                                else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .clip(contentClipShape)
+                    .graphicsLayer {
+                        alpha = morph.contentAlpha
+                        scaleX = morph.contentScale
+                        scaleY = morph.contentScale
+                        transformOrigin = morph.transformOrigin
+                    },
+            ) {
+                MenuCardContentColumn(menuScrollState, maxHeight, content)
+            }
+        },
+    ) { measurables, constraints ->
+        val contentPlaceable = measurables[1].measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val fullW = contentPlaceable.width
+        val fullH = contentPlaceable.height
+        val settled = morph.settled && !morph.isClosing
+        val currentW: Int
+        val currentH: Int
+        if (settled) {
+            currentW = fullW
+            currentH = fullH
+        } else {
+            val progress = morph.sizeProgress
+            val startW = morph.startWidthPx
+            val startH = morph.startHeightPx
+            currentW = (startW + (fullW - startW) * progress).roundToInt().coerceAtLeast(1)
+            currentH = (startH + (fullH - startH) * progress).roundToInt().coerceAtLeast(1)
+        }
+        val glassPlaceable = measurables[0].measure(Constraints.fixed(currentW, currentH))
+        layout(fullW, fullH) {
+            val glassX = ((fullW - currentW) * morph.pivotX).roundToInt()
+            val glassY = ((fullH - currentH) * morph.pivotY).roundToInt()
+            glassPlaceable.place(glassX, glassY)
+            contentPlaceable.place(0, 0)
         }
     }
 }
@@ -736,12 +1012,37 @@ private const val MENU_MARGIN = 12
 /** A submenu's title, and the way back out of it. */
 @Composable
 private fun DesktopMenuHeader(title: String, onBack: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val reduceAnimation = DesktopAppearanceSettings.reduceAnimation.value
+    val fill by animateColorAsState(
+        targetValue = when {
+            pressed -> DesktopForeground.copy(alpha = 0.16f)
+            hovered -> DesktopForeground.copy(alpha = 0.10f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(durationMillis = if (reduceAnimation) 0 else 95),
+        label = "desktop-menu-header-hover",
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && !reduceAnimation) 0.985f else 1f,
+        animationSpec = tween(durationMillis = if (reduceAnimation) 0 else 90),
+        label = "desktop-menu-header-press",
+    )
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 30.dp)
-            .desktopHoverFill(alpha = 0.055f)
-            .clickable(onClick = onBack)
+            .padding(horizontal = 6.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(RoundedCornerShape(10.dp))
+            .background(fill)
+            .hoverable(interaction)
+            .clickable(interactionSource = interaction, indication = null, onClick = onBack)
+            .heightIn(min = 34.dp)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -759,7 +1060,7 @@ private fun DesktopMenuHeader(title: String, onBack: () -> Unit) {
 @Composable
 private fun DesktopMenuDivider() {
     HorizontalDivider(
-        Modifier.padding(horizontal = 14.dp, vertical = 3.dp),
+        Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
         thickness = 0.5.dp,
         color = DesktopBarEdge,
     )
@@ -776,19 +1077,34 @@ private fun DesktopMenuQuickAction(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val reduceAnimation = DesktopAppearanceSettings.reduceAnimation.value
     val hoverFill by animateColorAsState(
-        targetValue = if (hovered) DesktopForeground.copy(alpha = 0.09f) else Color.Transparent,
-        animationSpec = tween(durationMillis = if (DesktopAppearanceSettings.reduceAnimation.value) 0 else 170),
+        targetValue = when {
+            pressed -> DesktopForeground.copy(alpha = 0.17f)
+            hovered -> DesktopForeground.copy(alpha = 0.11f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(durationMillis = if (reduceAnimation) 0 else 95),
         label = "desktop-menu-quick-action-hover",
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && !reduceAnimation) 0.96f else 1f,
+        animationSpec = tween(durationMillis = if (reduceAnimation) 0 else 90),
+        label = "desktop-menu-quick-action-press",
     )
     Column(
         modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .clip(RoundedCornerShape(10.dp))
             .background(hoverFill)
             .hoverable(interaction)
-            .clickable(onClick = onClick)
-            .heightIn(min = 52.dp)
-            .padding(vertical = 4.dp),
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .heightIn(min = 50.dp)
+            .padding(vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -815,19 +1131,35 @@ private fun DesktopMenuRow(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val reduceAnimation = DesktopAppearanceSettings.reduceAnimation.value
     val hoverColor by animateColorAsState(
-        targetValue = if (hovered && enabled) DesktopForeground.copy(alpha = 0.09f) else Color.Transparent,
-        animationSpec = tween(durationMillis = if (DesktopAppearanceSettings.reduceAnimation.value) 0 else 170),
+        targetValue = when {
+            !enabled -> Color.Transparent
+            pressed -> DesktopForeground.copy(alpha = 0.17f)
+            hovered -> DesktopForeground.copy(alpha = 0.11f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(durationMillis = if (reduceAnimation) 0 else 95),
         label = "desktop-context-menu-hover",
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && enabled && !reduceAnimation) 0.985f else 1f,
+        animationSpec = tween(durationMillis = if (reduceAnimation) 0 else 90),
+        label = "desktop-context-menu-press",
     )
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .padding(horizontal = 6.dp)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(RoundedCornerShape(10.dp))
             .background(hoverColor)
             .hoverable(interaction, enabled = enabled)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
             .heightIn(min = 36.dp)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

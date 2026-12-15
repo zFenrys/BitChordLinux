@@ -7,6 +7,7 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.music.bitchord.data.Http
+import kotlinx.coroutines.Dispatchers
 import okio.Path.Companion.toOkioPath
 
 /**
@@ -20,7 +21,7 @@ import okio.Path.Companion.toOkioPath
  * that re-visiting screens does not require network re-fetches.
  */
 internal object DesktopImageLoader {
-    const val MAX_MEMORY_CACHE_BYTES = 12L * 1024 * 1024 // 12 MiB
+    const val MAX_MEMORY_CACHE_BYTES = 24L * 1024 * 1024 // 24 MiB
     const val MAX_DISK_CACHE_BYTES = 64L * 1024 * 1024    // 64 MiB
 
     fun install() {
@@ -29,9 +30,12 @@ internal object DesktopImageLoader {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun createImageLoader(context: PlatformContext): ImageLoader {
         val cacheDir = DesktopMediaCache.directory.resolve("coil_cache")
         return ImageLoader.Builder(context)
+            .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(6))
+            .decoderCoroutineContext(Dispatchers.Default.limitedParallelism(2))
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { Http.imageClient }))
             }

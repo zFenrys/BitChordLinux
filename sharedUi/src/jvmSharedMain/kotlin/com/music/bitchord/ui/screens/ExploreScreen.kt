@@ -1,9 +1,9 @@
 package com.music.bitchord.ui.screens
 
+import com.music.bitchord.ui.cursor.clickable
 import com.music.bitchord.sharedui.resources.*
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.MoodGenre
@@ -51,7 +52,10 @@ import com.music.bitchord.data.model.MoodGenreSection
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.UiState
 import com.music.bitchord.ui.components.MessageState
+import com.music.bitchord.ui.components.DESKTOP_PAGE_GUTTER
+import com.music.bitchord.ui.components.DESKTOP_SHELF_SPACING
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.components.desktopShelfCardCount
 import com.music.bitchord.ui.components.PullToRefresh
 import com.music.bitchord.ui.components.ShimmerBox
 import com.music.bitchord.ui.components.feedSkeleton
@@ -83,7 +87,9 @@ fun ExploreScreen(
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val compactHeadings = LocalDesktopCompactHeadings.current
-            val columns = moodColumns(maxWidth)
+            val gutter = if (compactHeadings) DESKTOP_PAGE_GUTTER else PAGE_GUTTER
+            val spacing = if (compactHeadings) DESKTOP_SHELF_SPACING else MOOD_SPACING
+            val columns = if (compactHeadings) desktopShelfCardCount(maxWidth) else moodColumns(maxWidth, gutter)
             LazyColumn(
                 state = listState,
                 contentPadding = contentPadding,
@@ -99,8 +105,8 @@ fun ExploreScreen(
                             // 14dp under the title, the same gap Library leaves
                             // above its first card (8dp title + 6dp Replay row).
                             modifier = Modifier.padding(
-                                start = PAGE_GUTTER,
-                                end = PAGE_GUTTER,
+                                start = gutter,
+                                end = gutter,
                                 top = 8.dp,
                                 bottom = 14.dp,
                             ),
@@ -108,24 +114,41 @@ fun ExploreScreen(
                     }
                 }
                 when (state) {
-                    UiState.Loading -> item { ExploreSkeletonRows(columns) }
+                    UiState.Loading -> item {
+                        ExploreSkeletonRows(
+                            columns, gutter, spacing,
+                            useDesktopCards = compactHeadings && !useOldCards,
+                        )
+                    }
                     is UiState.Error -> item {
                         MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
                     }
                     is UiState.Success -> {
                         if (showSectionHeadings) {
-                            state.data.forEach { section ->
+                            state.data.forEachIndexed { sectionIndex, section ->
                                 item(key = "mood-section:${section.title}") {
                                     Text(
-                                        text = section.title,
-                                        style = if (compactHeadings) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                                        text = if (compactHeadings) appleHeadingText(section.title) else androidx.compose.ui.text.AnnotatedString(section.title),
+                                        style = if (compactHeadings) {
+                                            MaterialTheme.typography.titleLarge.copy(
+                                                fontSize = 18.sp,
+                                                fontWeight = FontWeight.W800,
+                                                letterSpacing = 0.5.sp,
+                                            )
+                                        } else {
+                                            MaterialTheme.typography.titleMedium
+                                        },
                                         fontWeight = if (compactHeadings) FontWeight.Bold else FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onBackground,
                                         modifier = Modifier.padding(
-                                            start = PAGE_GUTTER,
-                                            end = PAGE_GUTTER,
-                                            top = 14.dp,
-                                            bottom = 10.dp,
+                                            start = gutter,
+                                            end = gutter,
+                                            top = if (compactHeadings) {
+                                                if (sectionIndex == 0) 6.dp else 16.dp
+                                            } else {
+                                                14.dp
+                                            },
+                                            bottom = if (compactHeadings) 14.dp else 10.dp,
                                         ),
                                     )
                                 }
@@ -136,7 +159,7 @@ fun ExploreScreen(
                                     rows,
                                     key = { row -> "${section.title}:${row.first().browseId}|${row.first().params}" },
                                 ) { row ->
-                                    MoodGenreRow(row = row, columns = columns, onCategoryClick = onCategoryClick, useOldCards = useOldCards)
+                                    MoodGenreRow(row = row, columns = columns, gutter = gutter, spacing = spacing, onCategoryClick = onCategoryClick, useOldCards = useOldCards)
                                 }
                             }
                         } else {
@@ -145,7 +168,7 @@ fun ExploreScreen(
                                 .distinctBy { it.browseId to it.params }
                                 .chunked(columns)
                             items(rows, key = { row -> row.first().let { "${it.browseId}|${it.params}" } }) { row ->
-                                MoodGenreRow(row = row, columns = columns, onCategoryClick = onCategoryClick, useOldCards = useOldCards)
+                                MoodGenreRow(row = row, columns = columns, gutter = gutter, spacing = spacing, onCategoryClick = onCategoryClick, useOldCards = useOldCards)
                             }
                         }
                     }
@@ -159,14 +182,16 @@ fun ExploreScreen(
 private fun MoodGenreRow(
     row: List<MoodGenre>,
     columns: Int,
+    gutter: Dp,
+    spacing: Dp,
     onCategoryClick: (MoodGenre) -> Unit,
     useOldCards: Boolean,
 ) {
     Row(
-        horizontalArrangement = Arrangement.spacedBy(MOOD_SPACING),
+        horizontalArrangement = Arrangement.spacedBy(spacing),
         modifier = Modifier
-            .padding(horizontal = PAGE_GUTTER)
-            .padding(bottom = MOOD_SPACING),
+            .padding(horizontal = gutter)
+            .padding(bottom = spacing),
     ) {
         row.forEach { item ->
             MoodGenreCard(
@@ -278,9 +303,8 @@ private fun moodColor(title: String): Color = when ((title.hashCode() and Int.MA
 }
 
 /**
- * A solid stripe down the left and the category's cover filling the rest,
- * redrawn as a duotone of the stripe's colour so every card reads as one
- * tinted sleeve rather than a photo pasted onto a swatch.
+ * Desktop uses full-bleed tinted artwork with a bottom-leading label.
+ * Mobile retains the original split-stripe treatment.
  */
 @Composable
 private fun ModernMoodGenreCard(
@@ -288,11 +312,12 @@ private fun ModernMoodGenreCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val desktop = LocalDesktopCompactHeadings.current
     val tone = remember(item.stripeColor, item.title) { moodTone(item) }
     Box(
         modifier = modifier
             .aspectRatio(MOOD_CARD_ASPECT)
-            .clip(MOOD_CARD_SHAPE)
+            .clip(if (desktop) DESKTOP_MOOD_CARD_SHAPE else MOOD_CARD_SHAPE)
             .background(tone.stripe)
             .clickable(onClick = onClick),
     ) {
@@ -300,7 +325,7 @@ private fun ModernMoodGenreCard(
             Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
-                .fillMaxWidth(1f - MOOD_STRIPE_FRACTION)
+                .fillMaxWidth(if (desktop) 1f else 1f - MOOD_STRIPE_FRACTION)
                 .background(tone.placeholder),
         ) {
             item.thumbnailUrl?.let { artwork ->
@@ -313,16 +338,27 @@ private fun ModernMoodGenreCard(
                 )
             }
         }
-        // Pale stripes (Energize's cream, Feel good's mint) would swallow
-        // white type; a soft shade under the title keeps it legible.
+        // Keep white labels legible over pale artwork, shading the edge
+        // where the label is placed on each platform.
         Box(
             Modifier
                 .matchParentSize()
-                .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = .24f), .62f to Color.Transparent)),
+                .background(
+                    if (desktop) {
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            .45f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = .48f),
+                        )
+                    } else {
+                        Brush.verticalGradient(0f to Color.Black.copy(alpha = .24f), .62f to Color.Transparent)
+                    },
+                ),
         )
         Text(
             text = item.title,
             style = MaterialTheme.typography.titleMedium.copy(
+                letterSpacing = if (desktop) 0.45.sp else MaterialTheme.typography.titleMedium.letterSpacing,
                 shadow = Shadow(Color.Black.copy(alpha = .35f), offset = Offset(0f, 1f), blurRadius = 6f),
             ),
             fontWeight = FontWeight.Bold,
@@ -330,8 +366,8 @@ private fun ModernMoodGenreCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .align(if (desktop) Alignment.BottomStart else Alignment.TopStart)
+                .padding(horizontal = if (desktop) 12.dp else 14.dp, vertical = 12.dp),
         )
     }
 }
@@ -387,6 +423,7 @@ private fun fallbackMoodColor(title: String): Color = when ((title.hashCode() an
 private val MOOD_SPACING = 12.dp
 
 private val MOOD_CARD_SHAPE = RoundedCornerShape(18.dp)
+private val DESKTOP_MOOD_CARD_SHAPE = RoundedCornerShape(10.dp)
 
 /** Width over height; a two-column phone row lands at about 100dp tall. */
 private const val MOOD_CARD_ASPECT = 1.72f
@@ -408,21 +445,29 @@ private val MOOD_MIN_CARD_WIDTH = 220.dp
 
 private const val MOOD_MAX_COLUMNS = 6
 
-private fun moodColumns(available: Dp): Int {
-    val row = available - PAGE_GUTTER * 2
+private fun moodColumns(available: Dp, gutter: Dp = PAGE_GUTTER): Int {
+    val row = available - gutter * 2
     return ((row + MOOD_SPACING) / (MOOD_MIN_CARD_WIDTH + MOOD_SPACING)).toInt().coerceIn(2, MOOD_MAX_COLUMNS)
 }
 
 @Composable
-private fun ExploreSkeletonRows(columns: Int) {
-    Column(Modifier.padding(horizontal = PAGE_GUTTER)) {
+private fun ExploreSkeletonRows(
+    columns: Int,
+    gutter: Dp = PAGE_GUTTER,
+    spacing: Dp = MOOD_SPACING,
+    useDesktopCards: Boolean = false,
+) {
+    Column(Modifier.padding(horizontal = gutter)) {
         repeat(6) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(MOOD_SPACING),
-                modifier = Modifier.padding(bottom = MOOD_SPACING),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                modifier = Modifier.padding(bottom = spacing),
             ) {
                 repeat(columns) {
-                    ShimmerBox(Modifier.weight(1f).aspectRatio(MOOD_CARD_ASPECT), MOOD_CARD_SHAPE)
+                    ShimmerBox(
+                        Modifier.weight(1f).aspectRatio(MOOD_CARD_ASPECT),
+                        if (useDesktopCards) DESKTOP_MOOD_CARD_SHAPE else MOOD_CARD_SHAPE,
+                    )
                 }
             }
         }
@@ -441,6 +486,7 @@ fun MoodGenrePlaylistsScreen(
     modifier: Modifier = Modifier,
 ) {
     val compactHeadings = LocalDesktopCompactHeadings.current
+    val gutter = if (compactHeadings) DESKTOP_PAGE_GUTTER else PAGE_GUTTER
     LazyColumn(
         state = listState,
         contentPadding = contentPadding,
@@ -454,7 +500,7 @@ fun MoodGenrePlaylistsScreen(
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = gutter, vertical = 8.dp),
             )
         }
         when (state) {

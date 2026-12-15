@@ -1,5 +1,9 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.ui.cursor.Button
+import com.music.bitchord.ui.cursor.IconButton
+import com.music.bitchord.ui.cursor.OutlinedButton
+import com.music.bitchord.ui.cursor.TextButton
 import com.music.bitchord.desktop.icons.DesktopIcons
 
 import androidx.compose.foundation.Image
@@ -9,11 +13,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -50,7 +52,13 @@ import com.music.bitchord.ui.screens.desktopTopScrollFade
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.awt.FileDialog
+import java.awt.Frame
+import java.io.File
+import java.nio.file.Path
 import java.util.UUID
+import javax.swing.JFileChooser
+import javax.swing.filechooser.FileNameExtensionFilter
 import kotlin.math.roundToInt
 
 @Composable
@@ -131,9 +139,13 @@ internal fun DesktopSettingsScreen(
     onRemoveSource: (DesktopSourceConfig) -> Unit,
     onMoveSource: (DesktopSourceConfig, Int) -> Unit,
     onTestSource: (DesktopSourceConfig) -> Unit,
+    onOpenReplay: () -> Unit = {},
 ) {
     var editingSource by remember { mutableStateOf<DesktopSourceConfig?>(null) }
     var pendingResetMode by remember { mutableStateOf<DesktopResetMode?>(null) }
+    var confirmImportBackup by remember { mutableStateOf(false) }
+    var backupStatusDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val backupScope = rememberCoroutineScope()
     val sourceProbeKey = sourceConfigs
         .filter { it.kind.needsServer && it.isComplete }
         .joinToString { "${it.id}@${it.baseUrl}" }
@@ -198,15 +210,18 @@ internal fun DesktopSettingsScreen(
     if (searching) {
         sections.section(INTEGRATIONS) {
             navigationRow("YouTube Music", "Manage YouTube accounts, sign in or switch accounts") { onOpenPage(INTEGRATIONS) }
-            navigationRow("Spotify", "Connect, switch or disconnect your Spotify account") { onOpenPage(INTEGRATIONS) }
+            navigationRow("Spotify", "Connect, switch or disconnect your Spotify account") { onOpenPage(SPOTIFY_CANVAS) }
             navigationRow("Discord Rich Presence", "Show what I am playing, lead with the song, customize the card, status, activity, name, buttons and token") {
-                onOpenPage(INTEGRATIONS)
+                onOpenPage(DISCORD_INTEGRATION)
             }
             navigationRow("Last.fm", "Connect, disconnect, scrobble tracks, primary artist, now playing, and scrobble timing") { onOpenPage(INTEGRATIONS) }
             navigationRow("ListenBrainz", "Connect with a token, disconnect and scrobble the primary artist") { onOpenPage(INTEGRATIONS) }
         }
         sections.section(LISTEN_TOGETHER) {
             navigationRow(LISTEN_TOGETHER.title, "Create or join a room by code, nickname, party size, custom server, queue and host controls") { onOpenPage(LISTEN_TOGETHER) }
+        }
+        sections.section(CONNECT) {
+            navigationRow(CONNECT.title, "Pair Android phone over local network Wi-Fi or Tailscale with PIN and QR code to control PC playback") { onOpenPage(CONNECT) }
         }
         sections.section(AUDIO_QUALITY) {
             toggle(
@@ -289,10 +304,21 @@ internal fun DesktopSettingsScreen(
 
     sections.section(PLAYBACK) {
         val output by DesktopAudioDevices.selected.collectAsState()
+        val outputMode by DesktopAudioOutputSettings.mode.collectAsState()
+        val bitPerfect by DesktopAudioOutputSettings.bitPerfect.collectAsState()
+        val activeOutput by DesktopAudioOutputSettings.activeState.collectAsState()
         val eqOn by DesktopEqualizerSettings.enabled.collectAsState()
-        val videoBeta by DesktopVideoBeta.enabled.collectAsState()
-        row(OUTPUT_PRECISION.title, "Playing at $outputSummary", "PCM float bit-perfect lossless $outputSummary", icon = true) {
-            DesktopSettingsControl(OUTPUT_PRECISION.title, "Playing at $outputSummary", icon = DesktopIcons.Audio.GraphicEq) {
+        val bitPerfectBypass = DesktopPlatform.isWindows &&
+            outputMode.isExclusiveHardware &&
+            bitPerfect &&
+            !activeOutput.isFallbackToShared
+        val precisionSubtitle = if (DesktopPlatform.isWindows && outputMode.isExclusiveHardware) {
+            "Managed natively by ${outputMode.displayName()} (${activeOutput.shortSummary()})"
+        } else {
+            "Playing at $outputSummary"
+        }
+        row(OUTPUT_PRECISION.title, precisionSubtitle, "PCM float bit-perfect lossless $outputSummary", icon = true) {
+            DesktopSettingsControl(OUTPUT_PRECISION.title, precisionSubtitle, icon = DesktopIcons.Audio.GraphicEq) {
                 DesktopSettingsSegmentedControl(
                     outputOptions.keys.toList(),
                     outputPrecision,
@@ -301,20 +327,36 @@ internal fun DesktopSettingsScreen(
                 )
             }
         }
+        val selectedDeviceLabel = if (DesktopPlatform.isWindows && outputMode == DesktopOutputMode.ASIO) {
+            val asioDevice by DesktopAudioOutputSettings.asioDevice.collectAsState()
+            val deviceChanges by DesktopAudioDevices.changes.collectAsState()
+            remember(asioDevice, deviceChanges) { DesktopAudioOutputSettings.selectedAsioLabel() }
+        } else {
+            DesktopAudioDevices.label(output)
+        }
         choice(
             AUDIO_OUTPUT.title,
-            DesktopAudioDevices.label(output),
+            selectedDeviceLabel,
             "output device system default speakers headphones sound card advanced",
             icon = DesktopIcons.Audio.Speaker,
         ) {
             onOpenPage(AUDIO_OUTPUT)
         }
+        if (DesktopPlatform.isWindows) {
+            val title = WINDOWS_AUDIO_CONFIGURATION.title
+            val subtitle = DesktopStrings["d_windows_audio_configuration_summary", "WASAPI, ASIO and bit-perfect playback"]
+            row(title, subtitle, "output mode active output exclusive shared bit-perfect lock volume 100%", icon = true) {
+                DesktopSettingsRow(title, subtitle, icon = DesktopIcons.Settings.Sliders, onClick = {
+                    onOpenPage(WINDOWS_AUDIO_CONFIGURATION)
+                })
+            }
+        }
         toggle(
             DesktopStrings["automix", "Automix [BETA]"],
-            if (automix) {
-                "Calculates timing and blends transitions from the tracks"
-            } else {
-                "Automatically calculates transition timing without a slider"
+            when {
+                bitPerfectBypass -> "Bypassed in Bit-perfect mode"
+                automix -> "Calculates timing and blends transitions from the tracks"
+                else -> "Automatically calculates transition timing without a slider"
             },
             automix,
             onAutomixChange,
@@ -322,7 +364,11 @@ internal fun DesktopSettingsScreen(
         )
         if (automix) {
             val title = DesktopStrings["automix_duration", "Automix duration"]
-            val description = "How long the two songs play together"
+            val description = if (bitPerfectBypass) {
+                "Bypassed in Bit-perfect mode"
+            } else {
+                "How long the two songs play together"
+            }
             row(title, description, "Adaptive 8 Bars 16 Bars longer overlaps") {
                 DesktopSettingsControl(title, description) {
                     DesktopSettingsSegmentedControl(DesktopAutomixDuration.entries, automixDuration, { it.optionLabel }, onAutomixDurationChange)
@@ -331,8 +377,8 @@ internal fun DesktopSettingsScreen(
             }
         } else {
             val title = DesktopStrings["crossfade", "Crossfade"]
-            row(title, "Fade transitions between songs") {
-                DesktopSettingsControl(title, if (crossfadeSeconds == 0) "Off" else "${crossfadeSeconds}s") {
+            row(title, if (bitPerfectBypass) "Bypassed in Bit-perfect mode" else "Fade transitions between songs") {
+                DesktopSettingsControl(title, if (bitPerfectBypass) "Bypassed" else if (crossfadeSeconds == 0) "Off" else "${crossfadeSeconds}s") {
                     DesktopBareSlider(crossfadeSeconds.toFloat(), { onCrossfadeSecondsChange(it.toInt()) }, valueRange = 0f..12f, steps = 11)
                 }
             }
@@ -366,7 +412,11 @@ internal fun DesktopSettingsScreen(
         ) { onOpenPage(AUTOMIX_PERFORMANCE) }
         toggle(
             DesktopStrings["skip_silence", "Skip silence"],
-            DesktopStrings["d_shorten_long_gaps_rather_than_playing_them_out", "Shorten long gaps rather than playing them out"],
+            if (bitPerfectBypass) {
+                "Bypassed in Bit-perfect mode"
+            } else {
+                DesktopStrings["d_shorten_long_gaps_rather_than_playing_them_out", "Shorten long gaps rather than playing them out"]
+            },
             skipSilence,
             onSkipSilenceChange,
             icon = DesktopIcons.Audio.VolumeOff,
@@ -382,28 +432,33 @@ internal fun DesktopSettingsScreen(
         ) { onSleepTimerCycle() }
         toggle(
             DesktopStrings["spatial_audio", "Spatial audio"],
-            DesktopStrings["spatial_audio_subtitle", "Widens stereo tracks for a more immersive feel"],
+            if (bitPerfectBypass) {
+                "Bypassed in Bit-perfect mode"
+            } else {
+                DesktopStrings["spatial_audio_subtitle", "Widens stereo tracks for a more immersive feel"]
+            },
             spatialAudio,
             onSpatialAudioChange,
             icon = DesktopIcons.Audio.Speaker,
         )
-        val equalizerDetail = DesktopStrings["equalizer_subtitle", "Tone, seven bands and balance"]
+        val equalizerDetail = if (bitPerfectBypass) {
+            "Bypassed in Bit-perfect mode"
+        } else {
+            DesktopStrings["equalizer_subtitle", "Tone, seven bands and balance"]
+        }
         row(EQUALIZER.title, equalizerDetail, "bass treble frequency presets manual dynamic width reset gain EQ", icon = true) {
             DesktopSettingsRow(
                 EQUALIZER.title,
                 equalizerDetail,
                 icon = DesktopIcons.Settings.Sliders,
-                value = if (eqOn) "On" else "Off",
+                value = when {
+                    bitPerfectBypass && eqOn -> "Bypassed"
+                    eqOn -> "On"
+                    else -> "Off"
+                },
                 onClick = { onOpenPage(EQUALIZER) },
             )
         }
-        toggle(
-            "Music video playback (Beta)",
-            "Experimental video player and audio/video switching. Off uses the classic audio player; video thumbnails stay widescreen.",
-            videoBeta,
-            DesktopVideoBeta::setEnabled,
-            icon = DesktopIcons.Player.MusicVideo,
-        )
         toggle(
             DesktopStrings["autoplay", "Autoplay"],
             DesktopStrings["d_keep_the_music_going_with_similar_songs", "Keep the music going with similar songs"],
@@ -425,7 +480,7 @@ internal fun DesktopSettingsScreen(
         iconRow(
             DesktopIcons.Settings.Tune,
             DesktopStrings["d_playback_speed", "Playback speed"],
-            "${"%.2f".format(playbackSpeed)}×",
+            if (bitPerfectBypass) "1.00× (Bypassed in Bit-perfect mode)" else "${"%.2f".format(playbackSpeed)}×",
         ) {
             val next = when {
                 playbackSpeed < 0.76f -> 1.0f
@@ -509,12 +564,7 @@ internal fun DesktopSettingsScreen(
                 PlayerLayout.CLASSIC -> "Two-column split with controls beside the cover."
                 PlayerLayout.CENTERED -> "Centered player column that slides left when lyrics or queue open."
             }
-            DesktopSettingsControl("Player layout", description, icon = DesktopIcons.Settings.Appearance) {
-                DesktopSettingsSegmentedControl(
-                    PlayerLayout.entries, playerLayout, { it.name.lowercase().replaceFirstChar(Char::uppercaseChar) },
-                    DesktopPlayerLayoutSettings::setLayout,
-                )
-            }
+            DesktopPlayerLayoutPicker(playerLayout, description, DesktopPlayerLayoutSettings::setLayout)
         }
         toggle(
             DesktopStrings["d_animated_canvas", "Animated canvas"],
@@ -642,6 +692,7 @@ internal fun DesktopSettingsScreen(
     sections.section(PERFORMANCE) {
         val reduceBlur by DesktopAppearanceSettings.reduceDynamicBlur.collectAsState()
         val reduceAnimation by DesktopAppearanceSettings.reduceAnimation.collectAsState()
+        val disableBlendEffects by DesktopAppearanceSettings.disableBlendEffects.collectAsState()
         toggle(
             DesktopStrings["reduce_animation", "Reduce animation"],
             "Limit interface motion and transitions.",
@@ -655,6 +706,12 @@ internal fun DesktopSettingsScreen(
             reduceBlur,
             DesktopAppearanceSettings::setReduceDynamicBlur,
             icon = DesktopIcons.Settings.BlurOn,
+        )
+        toggle(
+            "Disable blend effects",
+            "Shows player icons, text and dark menus in plain white instead of tinting them with the artwork.",
+            disableBlendEffects,
+            DesktopAppearanceSettings::setDisableBlendEffects,
         )
     }
 
@@ -805,6 +862,86 @@ internal fun DesktopSettingsScreen(
         }
     }
 
+    sections.section(BACKUP_RESTORE) {
+        val workOutGenres by DesktopArtistFacts.enabled.collectAsState()
+        val driveSettings by DesktopDriveBackup.settings.collectAsState()
+        val replayTitle = DesktopStrings["replay", "Replay"]
+        val replaySubtitle = DesktopStrings["replay_subtitle", "Your top songs, artists, albums and genres"]
+        row(replayTitle, replaySubtitle, "stats listening history", icon = true) {
+            DesktopSettingsRow(
+                replayTitle,
+                subtitle = replaySubtitle,
+                icon = DesktopIcons.Settings.BarChart,
+                onClick = onOpenReplay,
+            )
+        }
+        val genresTitle = DesktopStrings["work_out_genres", "Work out genres"]
+        val genresSubtitle = if (DesktopArtistFacts.hasApiKey) {
+            DesktopStrings["replay_genres_enabled_subtitle", "Asks Last.fm for an artist's genres. Only the artist name is sent."]
+        } else {
+            "Requires LASTFM_API_KEY in this build"
+        }
+        row(genresTitle, genresSubtitle, "genre replay lastfm", icon = true) {
+            DesktopSettingsRow(
+                genresTitle,
+                subtitle = genresSubtitle,
+                icon = DesktopIcons.Settings.Extension,
+                enabled = DesktopArtistFacts.hasApiKey,
+                checked = workOutGenres && DesktopArtistFacts.hasApiKey,
+                onClick = { DesktopArtistFacts.setEnabled(!workOutGenres) },
+            )
+        }
+        val exportTitle = DesktopStrings["export_data", "Export data"]
+        val exportSubtitle = DesktopStrings["export_data_subtitle", "Settings and listening history, as one JSON file"]
+        row(exportTitle, exportSubtitle, "backup json save", icon = true) {
+            DesktopSettingsRow(
+                exportTitle,
+                subtitle = exportSubtitle,
+                icon = DesktopIcons.Actions.Share,
+                onClick = {
+                    backupScope.launch {
+                        val chosen = pickBackupFile(save = true, suggestedName = DesktopBackup.suggestedName()) ?: return@launch
+                        DesktopBackup.exportTo(chosen).fold(
+                            onSuccess = { months ->
+                                backupStatusDialog = "Backup exported" to "Saved settings and $months month(s) of listening to ${chosen.fileName}."
+                            },
+                            onFailure = { err ->
+                                backupStatusDialog = "Export failed" to (err.message ?: "Could not write backup file.")
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        val importTitle = DesktopStrings["import_data", "Import data"]
+        val importSubtitle = DesktopStrings["import_data_subtitle", "Replaces the settings and history on this device"]
+        row(importTitle, importSubtitle, "restore json load", icon = true) {
+            DesktopSettingsRow(
+                importTitle,
+                subtitle = importSubtitle,
+                icon = DesktopIcons.Actions.Download,
+                onClick = { confirmImportBackup = true },
+            )
+        }
+        val driveValue = when {
+            driveSettings.account == null -> "Off"
+            driveSettings.needsSignIn -> "Sign in"
+            driveSettings.needsDevice -> "Set up"
+            driveSettings.lastSyncAt > 0L -> "On"
+            else -> "Connected"
+        }
+        val driveTitle = DesktopStrings["drive_backup_title", "Google Drive backup"]
+        val driveSubtitle = DesktopStrings["drive_backup_subtitle", "Back up and sync Replay across your devices"]
+        row(driveTitle, driveSubtitle, "backup restore google drive cloud sync", icon = true) {
+            DesktopSettingsRow(
+                driveTitle,
+                subtitle = driveSubtitle,
+                icon = DesktopIcons.Settings.Cached,
+                value = driveValue,
+                onClick = { onOpenPage(DRIVE_BACKUP) },
+            )
+        }
+    }
     sections.section(MISCELLANEOUS) {
         toggle(
             DesktopStrings["d_dont_repeat_songs_in_current_session", "Don\u2019t repeat songs in current session"],
@@ -998,6 +1135,63 @@ internal fun DesktopSettingsScreen(
             onDismiss = { pendingResetMode = null },
         )
     }
+    if (confirmImportBackup) {
+        AlertDialog(
+            onDismissRequest = { confirmImportBackup = false },
+            title = { Text("Import data?") },
+            text = { Text("This replaces the settings and listening history on this PC with the contents of the backup file.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmImportBackup = false
+                    backupScope.launch {
+                        val chosen = pickBackupFile(save = false, suggestedName = null) ?: return@launch
+                        DesktopBackup.importFrom(chosen).fold(
+                            onSuccess = { summary ->
+                                backupStatusDialog = "Backup imported" to
+                                    "Restored ${summary.months} month(s) of listening and ${summary.settings} setting(s). Restart BitChord if some UI settings need a reload."
+                            },
+                            onFailure = { err ->
+                                backupStatusDialog = "Import failed" to (err.message ?: "Could not read backup file.")
+                            },
+                        )
+                    }
+                }) { Text("Choose file") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmImportBackup = false }) { Text("Cancel") }
+            },
+        )
+    }
+    backupStatusDialog?.let { (title, message) ->
+        AlertDialog(
+            onDismissRequest = { backupStatusDialog = null },
+            title = { Text(title) },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { backupStatusDialog = null }) { Text("OK") }
+            },
+        )
+    }
+}
+
+private suspend fun pickBackupFile(save: Boolean, suggestedName: String?): Path? = withContext(Dispatchers.IO) {
+    runCatching {
+        val dialog = FileDialog(null as Frame?, if (save) "Export BitChord backup" else "Import BitChord backup", if (save) FileDialog.SAVE else FileDialog.LOAD)
+        if (save && !suggestedName.isNullOrBlank()) dialog.file = suggestedName
+        dialog.setFilenameFilter { _, name -> name.endsWith(".json", ignoreCase = true) }
+        dialog.isVisible = true
+        val dir = dialog.directory ?: return@runCatching null
+        val file = dialog.file ?: return@runCatching null
+        File(dir, if (save && !file.endsWith(".json", ignoreCase = true)) "$file.json" else file).toPath()
+    }.getOrElse {
+        val chooser = JFileChooser().apply {
+            dialogTitle = if (save) "Export BitChord backup" else "Import BitChord backup"
+            fileFilter = FileNameExtensionFilter("JSON files", "json")
+            if (save && !suggestedName.isNullOrBlank()) selectedFile = File(suggestedName)
+        }
+        val res = if (save) chooser.showSaveDialog(null) else chooser.showOpenDialog(null)
+        if (res == JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
+    }
 }
 
 /**
@@ -1077,7 +1271,7 @@ private fun DesktopAboutHeaderCard(onLicenses: () -> Unit) {
                         append("Developer")
                     }
                     append(" ")
-                    withLink(LinkAnnotation.Url("https://discord.gg/pDdKfrdHY6", linkStyles)) {
+                    withLink(LinkAnnotation.Url(DISCORD_INVITE_URL, linkStyles)) {
                         append("Discord")
                     }
                     append(" ")

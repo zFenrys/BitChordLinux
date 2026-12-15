@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
@@ -89,7 +90,7 @@ private val LANDSCAPE_COMPACT_HEIGHT = 440.dp
 private val LANDSCAPE_GUTTER_COMPACT = 20.dp
 
 /** The landscape sleeve's corner radius, at rest. */
-internal val LANDSCAPE_ART_CORNER = 10.dp
+internal val LANDSCAPE_ART_CORNER = 12.dp
 
 /** The landscape sleeve's shape at rest, for a caller with no docking to do. */
 private val LandscapeArtShape = RoundedCornerShape(LANDSCAPE_ART_CORNER)
@@ -122,6 +123,7 @@ internal val LANDSCAPE_HANDLE_STRIP = 24.dp
 internal fun LandscapePlayerShell(
     background: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
+    showDragHandle: Boolean = true,
     content: @Composable (compact: Boolean, gutter: Dp, reduceMotion: Boolean, containerModifier: Modifier) -> Unit,
 ) {
     Box(modifier = modifier.fillMaxSize()) {
@@ -150,23 +152,25 @@ internal fun LandscapePlayerShell(
             )
 
             // The sheet closes from a downward drag anywhere nothing else
-            // claims, as it does in portrait; this is only the promise.
-            Box(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = 8.dp)
-                    .width(38.dp)
-                    .height(5.dp)
-                    .shadow(2.dp, RoundedCornerShape(3.dp), clip = false)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(
-                        Color.White.copy(
-                            alpha = if (PlayerPlatform.host.mobileTextChrome) {
-                                DESKTOP_PLAYER_HANDLE_ALPHA
-                            } else 0.70f,
+            // claims, as it does in portrait; hidden on desktop centered player.
+            if (showDragHandle) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .offset(y = 8.dp)
+                        .width(38.dp)
+                        .height(5.dp)
+                        .shadow(2.dp, RoundedCornerShape(3.dp), clip = false)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(
+                            Color.White.copy(
+                                alpha = if (PlayerPlatform.host.mobileTextChrome) {
+                                    DESKTOP_PLAYER_HANDLE_ALPHA
+                                } else 0.70f,
+                            ),
                         ),
-                    ),
-            )
+                )
+            }
         }
     }
 }
@@ -390,8 +394,15 @@ internal fun landscapeArtistTextStyle(
     mobilePortrait: TextStyle,
     compactLandscape: TextStyle,
     desktopPlayer: Boolean,
-): TextStyle = (if (desktopPlayer) mobilePortrait else compactLandscape)
-    .copy(fontWeight = FontWeight.W500)
+): TextStyle = if (desktopPlayer) {
+    compactLandscape.copy(
+        fontSize = 15.sp,
+        fontWeight = FontWeight.W400,
+        letterSpacing = 0.1.sp,
+    )
+} else {
+    compactLandscape.copy(fontWeight = FontWeight.W500)
+}
 
 @Composable
 internal fun LandscapeCredits(
@@ -429,12 +440,21 @@ private fun LandscapeCreditsText(
     marqueeEnabled: Boolean,
     marqueePaused: Boolean,
 ) {
+    val desktop = PlayerPlatform.host.mobileTextChrome
     Column {
         var titleOverflowing by remember(song.videoId) { mutableStateOf(false) }
-        val artistColor = playerSecondaryColor(0.55f)
+        val artistColor = playerSecondaryColor(if (desktop) 0.50f else 0.55f)
         MarqueeText(
             text = song.title,
-            style = MaterialTheme.typography.titleLarge,
+            style = if (desktop) {
+                MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.W600,
+                    letterSpacing = 0.sp,
+                )
+            } else {
+                MaterialTheme.typography.titleLarge.copy(letterSpacing = 0.3.sp)
+            },
             color = Color.White,
             enabled = marqueeEnabled,
             paused = marqueePaused,
@@ -442,7 +462,7 @@ private fun LandscapeCreditsText(
             trailing = if (song.isExplicit == true) ({ ExplicitBadge(artistColor) }) else null,
             modifier = Modifier.opensPage(song.albumId, onOpenAlbum),
         )
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(if (desktop) 2.dp else 4.dp))
         ArtistCreditsMarquee(
             text = song.artist,
             credits = remember(song.artist, song.artists, song.artistId) {
@@ -451,13 +471,16 @@ private fun LandscapeCreditsText(
             style = landscapeArtistTextStyle(
                 mobilePortrait = MaterialTheme.typography.titleLarge,
                 compactLandscape = MaterialTheme.typography.titleMedium,
-                desktopPlayer = PlayerPlatform.host.mobileTextChrome,
-            ),
+                desktopPlayer = desktop,
+            ).let { if (desktop) it else it.copy(letterSpacing = 0.25.sp) },
             color = artistColor,
             enabled = marqueeEnabled,
             paused = marqueePaused,
             startDelayMillis = if (titleOverflowing) MARQUEE_ARTIST_STAGGER_MS else 0L,
             onOpenArtist = onOpenArtist,
+            albumName = if (desktop) song.albumName?.takeIf { it.isNotBlank() } else null,
+            albumId = song.albumId,
+            onOpenAlbum = onOpenAlbum,
         )
     }
 }

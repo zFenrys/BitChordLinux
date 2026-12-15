@@ -79,6 +79,8 @@ val desktopModuleIndexUrl = localProperty("MODULE_INDEX_URL")
 val listenTogetherServer = localProperty("LISTEN_TOGETHER_SERVER")
 val lastfmApiKey = localProperty("LASTFM_API_KEY")
 val lastfmSecret = localProperty("LASTFM_SECRET")
+val driveClientId = localProperty("DRIVE_CLIENT_ID")
+val driveClientSecret = localProperty("DRIVE_CLIENT_SECRET")
 
 plugins {
     id("org.jetbrains.kotlin.jvm")
@@ -106,6 +108,13 @@ val targetOnnxRuntime by tasks.registering(Zip::class) {
     eachFile {
         if (path.startsWith("ai/onnxruntime/native/") &&
             !path.startsWith("ai/onnxruntime/native/$ortPlatform/")) exclude()
+    }
+}
+
+// Use the desktop Skiko overlay for core Haze, including through haze-materials.
+configurations.configureEach {
+    resolutionStrategy.dependencySubstitution {
+        substitute(module("dev.chrisbanes.haze:haze")).using(project(":desktopHaze"))
     }
 }
 
@@ -169,6 +178,11 @@ dependencies {
     // Listen Together speaks over a WebSocket; the Discord gateway already uses the same engine.
     implementation("io.ktor:ktor-client-websockets:3.0.3")
     implementation("io.ktor:ktor-serialization-kotlinx-json:3.0.3")
+    // BitChord LAN Connect: embedded HTTP/WebSocket receiver + mDNS discovery for Android remote control.
+    implementation("io.ktor:ktor-server-core:3.5.2")
+    implementation("io.ktor:ktor-server-cio:3.5.2")
+    implementation("io.ktor:ktor-server-websockets:3.5.2")
+    implementation("org.jmdns:jmdns:3.6.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0")
     implementation("org.slf4j:slf4j-nop:2.0.16")
@@ -219,6 +233,9 @@ val analysisNativeDir = layout.buildDirectory.dir("native/$targetOs")
 
 /** The tiny Windows frame bridge is independent of the optional analyser and SMTC libraries. */
 val windowNativeDir = layout.buildDirectory.dir("native-window/$targetOs")
+
+/** Native WASAPI Exclusive & Steinberg ASIO output engine (`bitchord_audio.dll`). */
+val audioNativeDir = layout.buildDirectory.dir("native-audio/$targetOs")
 
 /**
  * Whether this build is producing the analyser for a platform that is not the one running the
@@ -408,13 +425,70 @@ val buildWindowNative by tasks.registering {
     }
 }
 
+val buildAudioNative by tasks.registering {
+    val cmakeSource = project.file("native/audio")
+    val outputDir = audioNativeDir.get().asFile
+    val crossing = crossBuildingForWindows
+    val toolchain = project.file("native/mingw-w64.cmake")
+    inputs.dir(cmakeSource)
+    inputs.property("target", targetOs)
+    outputs.dir(outputDir)
+    onlyIf {
+        if (targetOs != "windows") return@onlyIf false
+        val cmake = findOnPath("cmake")
+        val compiler = findOnPath(if (crossing) "x86_64-w64-mingw32-g++" else "g++")
+        val ninja = findOnPath("ninja")
+        if (cmake == null || compiler == null || ninja == null) {
+            logger.lifecycle(
+                "cmake, Ninja, or a MinGW C++ compiler is unavailable — WASAPI Exclusive / ASIO " +
+                    "playback will fall back to Shared mode.",
+            )
+        }
+        cmake != null && compiler != null && ninja != null
+    }
+    doLast {
+        val javaHome = System.getProperty("java.home")
+        val compiler = findOnPath(if (crossing) "x86_64-w64-mingw32-g++" else "g++")
+            ?: error("MinGW C++ compiler disappeared while building the Windows audio engine")
+        val ninja = findOnPath("ninja")
+            ?: error("Ninja disappeared while building the Windows audio engine")
+        providers.exec {
+            commandLine(
+                buildList {
+                    addAll(
+                        listOf(
+                            cmakeBinary(),
+                            "-S", cmakeSource.absolutePath,
+                            "-B", outputDir.absolutePath,
+                            "-G", "Ninja",
+                            "-DCMAKE_MAKE_PROGRAM=${ninja.absolutePath}",
+                            "-DCMAKE_CXX_COMPILER=${compiler.absolutePath}",
+                            "-DCMAKE_BUILD_TYPE=Release",
+                        ),
+                    )
+                    if (crossing) add("-DCMAKE_TOOLCHAIN_FILE=${toolchain.absolutePath}")
+                },
+            )
+            environment("JAVA_HOME", javaHome)
+        }.result.get().assertNormalExitValue()
+        providers.exec {
+            commandLine(cmakeBinary(), "--build", outputDir.absolutePath, "-j", "4")
+            environment("JAVA_HOME", javaHome)
+        }.result.get().assertNormalExitValue()
+    }
+}
+
 tasks.named<ProcessResources>("processResources") {
-    dependsOn(buildAnalysisNative, buildWindowNative)
+    dependsOn(buildAnalysisNative, buildWindowNative, buildAudioNative)
     from(analysisNativeDir) {
         include("*.so", "*.dll", "*.dylib")
         into("native")
     }
     from(windowNativeDir) {
+        include("*.dll")
+        into("native")
+    }
+    from(audioNativeDir) {
         include("*.dll")
         into("native")
     }
@@ -451,6 +525,8 @@ val windowsPortableAssemble by tasks.registering {
     val moduleIndex = desktopModuleIndexUrl
     val lastfmKey = lastfmApiKey
     val lastfmSharedSecret = lastfmSecret
+    val driveOAuthClientId = driveClientId
+    val driveOAuthClientSecret = driveClientSecret
     val mainClass = composeMainClass
     // Declared, not implied.
     inputs.file(appJar)
@@ -458,6 +534,7 @@ val windowsPortableAssemble by tasks.registering {
     inputs.property("version", version)
     inputs.property("moduleIndex", moduleIndex)
     inputs.property("lastfm", lastfmKey.isNotBlank())
+    inputs.property("driveOAuth", driveOAuthClientId.isNotBlank())
     inputs.property("mainClass", mainClass)
     outputs.dir(stage)
     doLast {
@@ -485,10 +562,16 @@ val windowsPortableAssemble by tasks.registering {
                 appendLine("set \"HERE=%~dp0\"")
                 appendLine("set \"RUNNER=java\"")
                 appendLine("if defined JAVA_HOME set \"RUNNER=%JAVA_HOME%\\bin\\java\"")
-                append("\"%RUNNER%\" -Xms32m -Xmx512m -XX:+UseG1GC -XX:+ExplicitGCInvokesConcurrent -XX:+UseStringDeduplication -XX:G1PeriodicGCInterval=10000 -XX:G1PeriodicGCSystemLoadThreshold=0 -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20 -XX:SoftRefLRUPolicyMSPerMB=50 -XX:-ShrinkHeapInSteps -Dbitchord.version=$version -Dbitchord.distribution=portable")
+                append("\"%RUNNER%\" -Xms64m -Xmx768m -XX:MaxDirectMemorySize=128m -XX:ReservedCodeCacheSize=128m -XX:MaxMetaspaceSize=256m -XX:+UseG1GC -XX:ParallelGCThreads=4 -XX:ConcGCThreads=2 -XX:+ExplicitGCInvokesConcurrent -XX:+UseStringDeduplication -XX:G1PeriodicGCInterval=60000 -XX:G1PeriodicGCSystemLoadThreshold=0.35 -XX:MinHeapFreeRatio=20 -XX:MaxHeapFreeRatio=50 -XX:SoftRefLRUPolicyMSPerMB=50 -Dorg.bytedeco.javacpp.maxphysicalbytes=0 -Dorg.bytedeco.javacpp.maxbytes=256M -Dskiko.gpu.resourceCacheLimit=192M -Djavax.accessibility.assistive_technologies= -Dbitchord.version=$version -Dbitchord.distribution=portable")
                 if (moduleIndex.isNotBlank()) append(" -Dbitchord.module.index=$moduleIndex")
                 if (lastfmKey.isNotBlank() && lastfmSharedSecret.isNotBlank()) {
                     append(" -Dbitchord.lastfm.key=$lastfmKey -Dbitchord.lastfm.secret=$lastfmSharedSecret")
+                }
+                if (driveOAuthClientId.isNotBlank()) {
+                    append(" -Dbitchord.drive.clientId=$driveOAuthClientId")
+                    if (driveOAuthClientSecret.isNotBlank()) {
+                        append(" -Dbitchord.drive.clientSecret=$driveOAuthClientSecret")
+                    }
                 }
                 appendLine(" -cp \"%HERE%lib\\*\" $mainClass %*")
                 appendLine("endlocal")
@@ -524,9 +607,12 @@ val windowsPortableAssemble by tasks.registering {
         check(problems.isEmpty()) { "windowsPortable: " + problems.joinToString("; ") }
 
         val analyser = File(analysisNativeDir.get().asFile, "bitchord_analysis.dll").isFile
+        val exclusiveAudio = File(audioNativeDir.get().asFile, "bitchord_audio.dll").isFile
         logger.lifecycle(
-            if (analyser) {
-                "windowsPortable: verified — Compose runtime, Windows renderer, Windows FFmpeg, Automix analyser."
+            if (analyser && exclusiveAudio) {
+                "windowsPortable: verified — Compose runtime, Windows renderer, Windows FFmpeg, Automix analyser, Exclusive/ASIO audio."
+            } else if (analyser) {
+                "windowsPortable: verified — Compose runtime, Windows renderer, Windows FFmpeg, Automix analyser (no bitchord_audio.dll)."
             } else {
                 "windowsPortable: verified, but no bitchord_analysis.dll — Automix will not run in this archive. " +
                     "Rebuild with: nix-shell -p cmake pkgsCross.mingwW64.buildPackages.gcc"
@@ -550,24 +636,48 @@ val composeMainClass = "com.music.bitchord.desktop.MainKt"
 compose.desktop {
     application {
         mainClass = composeMainClass
-        jvmArgs("-Xms32m", "-Xmx512m")
+        jvmArgs("-Xms64m", "-Xmx768m")
         jvmArgs(
+            "-XX:MaxDirectMemorySize=128m",
+            "-XX:ReservedCodeCacheSize=128m",
+            "-XX:MaxMetaspaceSize=256m",
             "-XX:+UseG1GC",
+            "-XX:ParallelGCThreads=4",
+            "-XX:ConcGCThreads=2",
             "-XX:+ExplicitGCInvokesConcurrent",
             "-XX:+UseStringDeduplication",
-            "-XX:G1PeriodicGCInterval=10000",
-            "-XX:G1PeriodicGCSystemLoadThreshold=0",
-            "-XX:MinHeapFreeRatio=10",
-            "-XX:MaxHeapFreeRatio=20",
+            "-XX:G1PeriodicGCInterval=60000",
+            "-XX:G1PeriodicGCSystemLoadThreshold=0.35",
+            "-XX:MinHeapFreeRatio=20",
+            "-XX:MaxHeapFreeRatio=50",
             "-XX:SoftRefLRUPolicyMSPerMB=50",
-            "-XX:-ShrinkHeapInSteps",
+            // JavaCPP defaults maxPhysicalBytes to 2x -Xmx (1 GiB) and checks the entire OS
+            // process Working Set/RSS (JVM + Skia/GPU driver + WebKit + ONNX + FFmpeg). On
+            // 16-32 GiB machines, Windows leaves idle pages in the Working Set until JavaCPP
+            // throws OutOfMemoryError: "Physical memory usage is too high", freezing playback.
+            // Disable the whole-process RSS kill-switch while still capping JavaCPP's own native
+            // allocations via maxbytes.
+            "-Dorg.bytedeco.javacpp.maxphysicalbytes=0",
+            "-Dorg.bytedeco.javacpp.maxbytes=256M",
+            // Cap Skia's GPU texture/surface cache so discrete GPUs and HiDPI displays
+            // have enough room for Haze + video frames without evicting textures every frame.
+            "-Dskiko.gpu.resourceCacheLimit=192M",
         )
+        // An explicit empty value stops AWT reading ~/.accessibility.properties. The bundled runtime has no
+        // jdk.accessibility, so a file naming AccessBridge crashes the Swing timer thread at startup.
+        jvmArgs("-Djavax.accessibility.assistive_technologies=")
         jvmArgs("-Dbitchord.version=$appVersion", "-Dbitchord.distribution=installed")
         if (desktopModuleIndexUrl.isNotBlank()) {
             jvmArgs("-Dbitchord.module.index=$desktopModuleIndexUrl")
         }
         if (lastfmApiKey.isNotBlank() && lastfmSecret.isNotBlank()) {
             jvmArgs("-Dbitchord.lastfm.key=$lastfmApiKey", "-Dbitchord.lastfm.secret=$lastfmSecret")
+        }
+        if (driveClientId.isNotBlank()) {
+            jvmArgs("-Dbitchord.drive.clientId=$driveClientId")
+            if (driveClientSecret.isNotBlank()) {
+                jvmArgs("-Dbitchord.drive.clientSecret=$driveClientSecret")
+            }
         }
         if (listenTogetherServer.isNotBlank()) {
             jvmArgs("-Dbitchord.listentogether.server=$listenTogetherServer")

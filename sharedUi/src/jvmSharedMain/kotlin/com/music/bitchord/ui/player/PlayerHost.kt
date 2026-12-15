@@ -74,6 +74,9 @@ interface PlayerHost {
     @Composable
     fun MusicVideo(videoId: String, fit: Boolean, onRenderedChanged: (Boolean) -> Unit, modifier: Modifier) = Unit
 
+    /** True when [videoId] already has a live rendered frame (e.g. kept alive in the mini player). */
+    fun isMusicVideoRendered(videoId: String): Boolean = false
+
     /** The playing music video's width over its height. */
     val musicVideoAspect: StateFlow<Float> get() = DefaultVideoAspect
 
@@ -178,6 +181,7 @@ private val NoCast = MutableStateFlow(CastUi())
 private val DefaultHideStatusBar = MutableStateFlow(false)
 private val DefaultPlayerLayout = MutableStateFlow(PlayerLayout.CLASSIC)
 private val DefaultPlayerTheme = MutableStateFlow(PlayerTheme.DEFAULT)
+private val DefaultDisableBlendEffects = MutableStateFlow(false)
 private val DefaultVideoAspect = MutableStateFlow(16f / 9f)
 
 /** Final calibrated desktop menu glass: fixed 47% tint and 35 dp blur.
@@ -299,6 +303,7 @@ interface PlayerSettingsSource {
     val prioritizeSpotifyCanvas: StateFlow<Boolean>
     val reduceAnimation: StateFlow<Boolean>
     val reduceDynamicBlur: StateFlow<Boolean>
+    val disableBlendEffects: StateFlow<Boolean> get() = DefaultDisableBlendEffects
     val showNerdStats: StateFlow<Boolean>
     val smartAnalysis: StateFlow<SmartAnalysis>
     /**
@@ -363,6 +368,8 @@ data class OutputFormatUi(
     val summary: String = "",
     /** Whether the negotiated output could carry more than 16-bit / 48 kHz. */
     val carriesHiRes: Boolean = false,
+    /** Hardware output suffix rendered in Stats for nerds (e.g. "Exclusive 44.1 kHz 24-bit (Bit-perfect)"). */
+    val hardwarePath: String = "",
 )
 
 data class PartyUi(

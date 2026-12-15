@@ -1,12 +1,12 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.ui.cursor.clickable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.runtime.Composable
@@ -16,10 +16,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 
@@ -43,7 +43,7 @@ internal fun Modifier.desktopHoverLift(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val reduceAnimation by DesktopAppearanceSettings.reduceAnimation.collectAsState()
-    val lift by animateFloatAsState(
+    val lift = animateFloatAsState(
         targetValue = if (hovered && !reduceAnimation) 1f else 0f,
         animationSpec = tween(if (reduceAnimation) 0 else HOVER_MS),
         label = "hoverLift",
@@ -51,11 +51,14 @@ internal fun Modifier.desktopHoverLift(
     this
         .hoverable(interaction)
         .graphicsLayer {
-            val grown = 1f + (scale - 1f) * lift
+            val l = lift.value
+            val grown = 1f + (scale - 1f) * l
             scaleX = grown
             scaleY = grown
+            shadowElevation = (elevation * l).toPx()
+            this.shape = shape
+            clip = false
         }
-        .shadow(elevation * lift, shape)
 }
 
 /** Barely more than a nudge — enough to acknowledge the pointer, not enough to jostle the shelf. */
@@ -110,7 +113,7 @@ internal fun Modifier.desktopNoHoverClickable(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val reduceAnimation by DesktopAppearanceSettings.reduceAnimation.collectAsState()
-    val hoverBackground by animateColorAsState(
+    val hoverBackground = animateColorAsState(
         targetValue = if (hoverHighlight && hovered) {
             DesktopForeground.copy(alpha = if (DesktopTheme.isDark) 0.09f else 0.075f)
         } else {
@@ -120,7 +123,12 @@ internal fun Modifier.desktopNoHoverClickable(
         label = "desktop-row-hover-background",
     )
     this
-        .background(hoverBackground, hoverShape)
+        .drawBehind {
+            val color = hoverBackground.value
+            if (color.alpha > 0.001f) {
+                drawOutline(hoverShape.createOutline(size, layoutDirection, this), color)
+            }
+        }
         .hoverable(interaction)
         .clickable(
             interactionSource = interaction,

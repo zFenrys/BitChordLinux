@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.player
 
+import com.music.bitchord.ui.cursor.clickable
 import com.music.bitchord.ui.icons.SfStyleIcons
 
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -37,8 +38,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -224,6 +226,7 @@ internal fun PlayerScrubber(
     // One clock for the bar and the "Mixing" label, so they breathe on the same beat.
     val mixPulse = rememberMixPulse({ mixBlend.value }, enabled = !reduceAnimation)
     Column(Modifier.fillMaxWidth()) {
+        val desktop = PlayerPlatform.host.mobileTextChrome
         val ink = sliderInk()
         ThinSlider(
             value = shown,
@@ -233,6 +236,8 @@ internal fun PlayerScrubber(
             mixing = mixing,
             mixPulse = mixPulse,
             transitionWindow = transitionWindow,
+            idleHeight = if (desktop) 4.dp else 7.dp,
+            activeHeight = if (desktop) 8.dp else 12.dp,
             vibrant = ink != null,
             activeColor = ink?.active ?: Color.White.copy(alpha = 0.92f),
             inactiveColor = ink?.inactive ?: Color.White.copy(alpha = 0.26f),
@@ -243,23 +248,33 @@ internal fun PlayerScrubber(
                 .fillMaxWidth()
                 // The slider's touch target extends well past the drawn bar,
                 // so pull the labels back up under it.
-                .offset(y = (-9).dp),
+                .offset(y = if (desktop) (-7).dp else (-9).dp),
         ) {
             // The mobile player applies the same translucent-white ink and
             // blend to both timestamps; draw-cache avoids rebuilding the texts.
-            val timeColor = playerSecondaryColor(0.55f)
+            val timeColor = playerSecondaryColor(if (desktop) 0.50f else 0.55f)
+            val timeStyle = if (desktop) {
+                MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.W400,
+                    letterSpacing = 0.2.sp,
+                    fontFeatureSettings = "tnum",
+                )
+            } else {
+                MaterialTheme.typography.labelMedium
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().additiveChrome(LocalPlayerChrome.current),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
                     text = formatTime((shown * durationMs).toLong()),
-                    style = MaterialTheme.typography.labelMedium,
+                    style = timeStyle,
                     color = timeColor,
                 )
                 Text(
                     text = "-" + formatTime(durationMs - (shown * durationMs).toLong()),
-                    style = MaterialTheme.typography.labelMedium,
+                    style = timeStyle,
                     color = timeColor,
                 )
             }
@@ -416,6 +431,7 @@ internal fun SleeveNerdStats(song: Song, modifier: Modifier = Modifier) {
     val inParty by remember {
         PlayerPlatform.host.party.map { it.inParty }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = PlayerPlatform.host.party.value.inParty)
+    val outputFormat by PlayerPlatform.host.outputFormat.collectAsStateWithLifecycle()
     // A plain white line reads fine over the usual dark tile, but a light
     // stretch of an animated cover — sky, snow, a pale sleeve — washes it out
     // entirely. The shadow costs nothing on a dark background and is what
@@ -431,7 +447,15 @@ internal fun SleeveNerdStats(song: Song, modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier,
     ) {
-        nerdStats?.describe()?.let { stats ->
+        val baseStats = nerdStats?.describe()
+        val combinedStats = when {
+            baseStats != null && outputFormat.hardwarePath.isNotBlank() ->
+                "$baseStats → ${outputFormat.hardwarePath}"
+            baseStats != null -> baseStats
+            outputFormat.hardwarePath.isNotBlank() -> outputFormat.hardwarePath
+            else -> null
+        }
+        combinedStats?.let { stats ->
             Text(
                 text = stats,
                 style = nerdStyle,
@@ -811,6 +835,7 @@ internal fun PlayerActionRow(
     onListenTogether: () -> Unit,
     /** Opens [ListenTogetherMembersSheet] rather than settings directly. */
     onOpenListenTogetherMembers: () -> Unit,
+    audioOutputOpen: Boolean = false,
 ) {
     val badge = rememberPartyBadge()
     val mode = when {
@@ -838,13 +863,14 @@ internal fun PlayerActionRow(
                     .offset { IntOffset((closeIn.toPx() * compactness.value).roundToInt(), 0) },
             ) {
                 BottomGlyph(
-                    icon = BitChordIcons.LyricsQuote,
+                    icon = if (PlayerPlatform.host.mobileTextChrome && lyricsOpen) BitChordIcons.LyricsQuoteFilled else BitChordIcons.LyricsQuote,
                     contentDescription = stringResource(if (lyricsOpen) Res.string.close_lyrics else Res.string.open_lyrics),
                     // Lyrics and the queue are two things to show in one place, so
                     // opening either closes the other; lit to say which is up.
                     onClick = onToggleLyrics,
                     highlighted = lyricsOpen,
                     vibrant = true,
+                    filledActive = PlayerPlatform.host.mobileTextChrome,
                 )
             }
             AnimatedContent(
@@ -909,9 +935,10 @@ internal fun PlayerActionRow(
                         members = badge.members,
                         onOutput = onOpenOutput,
                         onOpenMembers = onOpenListenTogetherMembers,
+                        outputOpen = audioOutputOpen,
                     )
                 } else {
-                    AirPlayOutputButton(onOutput = onOpenOutput)
+                    AirPlayOutputButton(onOutput = onOpenOutput, outputOpen = audioOutputOpen)
                 }
             }
             if (queueButtonVisible) Box(
@@ -919,10 +946,11 @@ internal fun PlayerActionRow(
                     .offset { IntOffset(-(closeIn.toPx() * compactness.value).roundToInt(), 0) },
             ) {
                 BottomGlyph(
-                    icon = BitChordIcons.Queue,
+                    icon = if (PlayerPlatform.host.mobileTextChrome && queueOpen) BitChordIcons.QueueFilled else BitChordIcons.Queue,
                     contentDescription = stringResource(Res.string.up_next),
                     onClick = onToggleQueue,
                     highlighted = queueOpen,
+                    filledActive = PlayerPlatform.host.mobileTextChrome,
                     haptic = if (queueOpen) Haptic.Tap else Haptic.Expand,
                     vibrant = true,
                 )
@@ -958,12 +986,15 @@ internal fun CircleGlyph(
     // glyph (or any text) in that layer would soften Skia antialiasing on desktop.
     val desktop = PlayerPlatform.host.mobileTextChrome
     val vibrantDisc = desktopVibrantChromeEnabled(LocalPlayerChrome.current)
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
     Box(
         modifier = Modifier
             .size(34.dp)
             .clip(CircleShape)
+            .then(if (desktop) Modifier.hoverable(interactionSource) else Modifier)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
             ) {
                 haptics.play(haptic)
@@ -971,21 +1002,19 @@ internal fun CircleGlyph(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier.matchParentSize()
-                .vibrantDiscChrome(vibrantDisc)
-                .background(
-                    if (!desktop) {
-                        LocalPlayerTint.current.copy(alpha = discAlpha)
-                    } else if (vibrantDisc) {
-                        VibrantDiscInk.copy(alpha = playerDiscPaintAlpha(discAlpha, blended = true))
-                    } else {
-                        // Software/unsupported-blend fallback retains the mobile
-                        // brightness while avoiding an extra GPU render layer.
-                        Color.White.copy(alpha = playerDiscPaintAlpha(discAlpha, blended = false))
-                    },
-                ),
-        )
+        if (desktop) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .playerGlassCircle(hovered = hovered, active = active),
+            )
+        } else {
+            Box(
+                modifier = Modifier.matchParentSize()
+                    .vibrantDiscChrome(vibrantDisc)
+                    .background(LocalPlayerTint.current.copy(alpha = discAlpha)),
+            )
+        }
         Crossfade(
             targetState = icon,
             animationSpec = tween(durationMillis = if (reduceAnimation) 0 else 180),
@@ -994,8 +1023,8 @@ internal fun CircleGlyph(
             Icon(
                 imageVector = glyph,
                 contentDescription = contentDescription,
-                tint = if (desktop) Color.White else LocalPlayerTint.current,
-                modifier = Modifier.size(19.dp),
+                tint = if (desktop) Color.White.copy(alpha = if (active || hovered) 0.98f else 0.90f) else LocalPlayerTint.current,
+                modifier = Modifier.size(if (desktop) 18.dp else 19.dp),
             )
         }
     }
@@ -1186,16 +1215,22 @@ private fun PillDivider() {
 internal fun AirPlayOutputButton(
     onOutput: (Rect?) -> Unit,
     modifier: Modifier = Modifier,
+    glass: Boolean = false,
+    outputOpen: Boolean = false,
 ) {
     val output = rememberAudioOutputGlyph()
+    val active = outputOpen && PlayerPlatform.host.mobileTextChrome
     var outputBounds by remember { mutableStateOf<Rect?>(null) }
     Box(modifier.onGloballyPositioned { outputBounds = it.boundsInRoot() }) {
         BottomGlyph(
-            icon = output.icon,
+            icon = if (active && output.icon == BitChordIcons.AirPlay) BitChordIcons.AirPlayFilled else output.icon,
             iconSize = output.standaloneSize,
+            highlighted = active,
+            filledActive = active,
             contentDescription = stringResource(Res.string.audio_output),
             onClick = { onOutput(outputBounds) },
             vibrant = true,
+            glass = glass,
         )
     }
 }
@@ -1210,14 +1245,17 @@ private fun ActivePartyOutputPill(
     members: Int,
     onOutput: (Rect?) -> Unit,
     onOpenMembers: () -> Unit,
+    outputOpen: Boolean = false,
 ) {
     val output = rememberAudioOutputGlyph()
+    val active = outputOpen && PlayerPlatform.host.mobileTextChrome
     var outputBounds by remember { mutableStateOf<Rect?>(null) }
     Pill {
         Box(Modifier.onGloballyPositioned { outputBounds = it.boundsInRoot() }) {
             PillSegment(
-                icon = output.icon,
+                icon = if (active && output.icon == BitChordIcons.AirPlay) BitChordIcons.AirPlayFilled else output.icon,
                 iconSize = output.pillSize,
+                highlighted = active,
                 contentDescription = stringResource(Res.string.audio_output),
                 onClick = { onOutput(outputBounds) },
                 vibrant = true,
@@ -1496,6 +1534,8 @@ internal fun BottomGlyph(
     /** Lyrics, queue and standalone output use mobile's vibrant glyph ink. */
     vibrant: Boolean = false,
     iconSize: Dp = BOTTOM_ICON_SIZE,
+    glass: Boolean = false,
+    filledActive: Boolean = false,
 ) {
     val haptics = rememberHaptics()
     // Read only from the click handler, never during composition, so writing it
@@ -1503,7 +1543,10 @@ internal fun BottomGlyph(
     // is never the one that gets swallowed.
     val lastTap = remember { mutableLongStateOf(-tapWindowMs) }
     val desktop = PlayerPlatform.host.mobileTextChrome
-    val vibrantIcon = vibrant && !highlighted && desktopVibrantChromeEnabled(LocalPlayerChrome.current)
+    val glassCircle = glass && desktop
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val vibrantIcon = vibrant && !highlighted && !glassCircle && desktopVibrantChromeEnabled(LocalPlayerChrome.current)
     val tileColor = if (desktop) playerSecondaryColor(BOTTOM_ACTIVE_TILE_ALPHA)
         else LocalPlayerTint.current.copy(alpha = BOTTOM_ACTIVE_TILE_ALPHA)
     Box(
@@ -1514,7 +1557,7 @@ internal fun BottomGlyph(
             // it with SrcOut, which keeps the tile only where the glyph is not.
             // Offscreen only while lit, so an unlit glyph costs no extra layer.
             .then(
-                if (highlighted) {
+                if (highlighted && !glassCircle && !filledActive) {
                     Modifier
                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                         .drawWithContent {
@@ -1533,8 +1576,9 @@ internal fun BottomGlyph(
                     Modifier
                 },
             )
+            .then(if (glassCircle) Modifier.hoverable(interactionSource) else Modifier)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
             ) {
                 val now = uptimeMillis()
@@ -1548,12 +1592,36 @@ internal fun BottomGlyph(
         contentAlignment = Alignment.Center,
     ) {
         val tint = when {
+            glassCircle -> Color.White.copy(alpha = if (highlighted || hovered) 0.98f else 0.88f)
             vibrantIcon -> VibrantDiscInk
             desktop && highlighted -> Color.White
             desktop -> playerSecondaryColor(0.75f)
             else -> LocalPlayerTint.current.copy(alpha = if (highlighted) 1f else 0.75f)
         }
-        if (icon != null) {
+        if (glassCircle) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .playerGlassCircle(hovered = hovered, active = highlighted),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(minOf(iconSize, 19.dp)),
+                    )
+                } else if (label != null) {
+                    Text(
+                        text = label,
+                        color = tint,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        } else if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
@@ -1763,10 +1831,17 @@ internal fun ArtistCreditsMarquee(
     enabled: Boolean = true,
     startDelayMillis: Long = 0L,
     paused: Boolean = false,
+    albumName: String? = null,
+    albumId: String? = null,
+    onOpenAlbum: ((String) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val segments = remember(text, credits) { creditSegments(text, credits) }
+    val resolvedAlbum = albumName?.takeIf { it.isNotBlank() }
+    val displayText = remember(text, resolvedAlbum) {
+        if (resolvedAlbum != null) "$text \u2022 $resolvedAlbum" else text
+    }
 
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         BoxWithConstraints(Modifier.weight(1f, fill = false).clipToBounds()) {
@@ -1774,8 +1849,8 @@ internal fun ArtistCreditsMarquee(
             // Measured as one string, exactly as the single-line version measured
             // it, so the line starts crawling at the same moment and travels the
             // same distance.
-            val layout = remember(text, style, maxWidthPx, textMeasurer) {
-                textMeasurer.measure(text = text, style = style, maxLines = 1, softWrap = false)
+            val layout = remember(displayText, style, maxWidthPx, textMeasurer) {
+                textMeasurer.measure(text = displayText, style = style, maxLines = 1, softWrap = false)
             }
             val overflowing = layout.size.width > maxWidthPx
             val crawls = enabled && overflowing
@@ -1786,7 +1861,7 @@ internal fun ArtistCreditsMarquee(
             }
 
             val offsetX = rememberPlayerMarqueeOffset(
-                text, travelPx, startDelayMillis, paused,
+                displayText, travelPx, startDelayMillis, paused,
                 with(density) { MARQUEE_DP_PER_SEC.dp.toPx() } / 1000f, MARQUEE_REST_MS,
             )
 
@@ -1797,10 +1872,26 @@ internal fun ArtistCreditsMarquee(
                     .offset { IntOffset(offsetX.value.roundToInt(), 0) },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CreditLine(segments = segments, style = style, color = color, onOpenArtist = onOpenArtist)
+                CreditLine(
+                    segments = segments,
+                    style = style,
+                    color = color,
+                    onOpenArtist = onOpenArtist,
+                    albumName = resolvedAlbum,
+                    albumId = albumId,
+                    onOpenAlbum = onOpenAlbum,
+                )
                 if (crawls) {
                     Spacer(Modifier.width(MARQUEE_GAP))
-                    CreditLine(segments = segments, style = style, color = color, onOpenArtist = onOpenArtist)
+                    CreditLine(
+                        segments = segments,
+                        style = style,
+                        color = color,
+                        onOpenArtist = onOpenArtist,
+                        albumName = resolvedAlbum,
+                        albumId = albumId,
+                        onOpenAlbum = onOpenAlbum,
+                    )
                 }
             }
         }
@@ -1821,6 +1912,9 @@ private fun CreditLine(
     style: TextStyle,
     color: Color,
     onOpenArtist: (browseId: String?, name: String) -> Unit,
+    albumName: String? = null,
+    albumId: String? = null,
+    onOpenAlbum: ((String) -> Unit)? = null,
 ) {
     segments.forEach { segment ->
         val credit = segment.credit
@@ -1846,6 +1940,24 @@ private fun CreditLine(
                     // opening only what answers to it exactly.
                     .clickable { onOpenArtist(credit.browseId, credit.name) }
             },
+        )
+    }
+    if (!albumName.isNullOrBlank()) {
+        Text(
+            text = " \u2022 ",
+            style = style,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Text(
+            text = albumName,
+            style = style,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            modifier = if (onOpenAlbum != null) Modifier.opensPage(albumId, onOpenAlbum) else Modifier,
         )
     }
 }

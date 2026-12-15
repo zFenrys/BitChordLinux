@@ -1,10 +1,15 @@
 package com.music.bitchord.ui.screens
 
+import com.music.bitchord.ui.cursor.clickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -45,6 +50,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.gestures.ScrollableState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import com.music.bitchord.data.canvas.CanvasArtwork
 import com.music.bitchord.ui.AppUi
@@ -61,6 +67,11 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.BlendMode
+import com.music.bitchord.ui.components.ShelfArtwork
+import com.music.bitchord.ui.components.ShelfPlayButton
+import com.music.bitchord.ui.components.shelfCollectionPlay
+import com.music.bitchord.data.model.ShelfItem
+import androidx.compose.ui.platform.testTag
 import com.music.bitchord.ui.components.libraryGrid
 import com.music.bitchord.ui.components.LIBRARY_GRID_SPACING
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -70,7 +81,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import com.music.bitchord.ui.components.SHELF_CARD_WIDTH
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.clickable
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -101,7 +111,12 @@ import com.music.bitchord.data.model.TopPickKind
 import com.music.bitchord.data.model.TopPickMood
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.sharedui.resources.*
+import com.music.bitchord.ui.components.DESKTOP_PAGE_GUTTER
+import com.music.bitchord.ui.components.DESKTOP_SECTION_BOTTOM_PADDING
+import com.music.bitchord.ui.components.DESKTOP_SHELF_SPACING
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.components.desktopShelfCardCount
+import com.music.bitchord.ui.components.desktopShelfCardWidth
 import com.music.bitchord.ui.components.rememberBlurredBackdrop
 import com.music.bitchord.ui.components.ShelfRow
 import com.music.bitchord.ui.components.SectionHeaderSkeleton
@@ -136,9 +151,24 @@ private const val TOP_PICK_FRACTION = 0.60f
 /** Held back on a tablet, the same way [heroCardWidth] is. */
 private val TOP_PICK_MAX_WIDTH = 280.dp
 
-private val TopPickShape = RoundedCornerShape(12.dp)
+private val DESKTOP_TOP_PICK_MIN_WIDTH = 212.dp
+private val DESKTOP_TOP_PICK_MAX_WIDTH = 236.dp
 
-private fun topPickWidth(available: Dp): Dp = minOf(available * TOP_PICK_FRACTION, TOP_PICK_MAX_WIDTH)
+private val TopPickShape = RoundedCornerShape(12.dp)
+private val DesktopTopPickShape = RoundedCornerShape(10.dp)
+
+private fun topPickCount(available: Dp): Int = when {
+    available >= 1160.dp -> 5
+    available >= 880.dp -> 4
+    else -> 3
+}
+
+private fun topPickWidth(available: Dp, desktop: Boolean = false): Dp {
+    if (!desktop) return minOf(available * TOP_PICK_FRACTION, TOP_PICK_MAX_WIDTH)
+    val cols = topPickCount(available)
+    val usable = (available - DESKTOP_PAGE_GUTTER * 2 - DESKTOP_SHELF_SPACING * (cols - 1)).coerceAtLeast(200.dp)
+    return (usable / cols.toFloat()).coerceAtLeast(180.dp)
+}
 
 @Composable
 internal fun TopPicksShelf(
@@ -149,6 +179,10 @@ internal fun TopPicksShelf(
     onClick: (TopPick, String) -> Unit,
     onLongPress: ((TopPick) -> Unit)?,
 ) {
+    val desktop = LocalDesktopCompactHeadings.current
+    val gutter = if (desktop) DESKTOP_PAGE_GUTTER else PAGE_GUTTER
+    val spacing = if (desktop) DESKTOP_SHELF_SPACING else 14.dp
+    val bottomPadding = if (desktop) DESKTOP_SECTION_BOTTOM_PADDING else 26.dp
     val rowState = rememberLazyListState()
     // Which cards turned out to have a clip, by index, and which one plays.
     val hasClip = remember(picks) { mutableStateMapOf<Int, Boolean>() }
@@ -159,14 +193,15 @@ internal fun TopPicksShelf(
         snapshotFlow { rowState.isScrollInProgress to clipOwner(rowState.layoutInfo, hasClip) }
             .collect { (scrolling, next) -> if (!scrolling) owner = next }
     }
-    Column(Modifier.padding(bottom = 26.dp)) {
+    Column(Modifier.padding(bottom = bottomPadding)) {
         SectionHeader(stringResource(Res.string.top_picks_for_you))
         BoxWithConstraints {
-            val cardWidth = topPickWidth(maxWidth)
+            val cardWidth = topPickWidth(maxWidth, desktop = desktop)
             PausedWhileScrolling(rowState) {
                 ShelfRow(
-                    contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = if (desktop) Modifier.padding(horizontal = gutter) else Modifier,
+                    contentPadding = if (desktop) PaddingValues(0.dp) else PaddingValues(horizontal = gutter),
+                    horizontalArrangement = Arrangement.spacedBy(spacing),
                     state = rowState,
                 ) {
                     itemsIndexed(picks, key = { index, pick -> "$index:${pick.kind}:${pick.title}" }) { index, pick ->
@@ -194,19 +229,25 @@ internal fun TopPicksShelf(
 /** Stands in for the row while it is being built, at the same size, so the feed doesn't jump. */
 fun LazyListScope.topPicksSkeleton() {
     item(key = "skeleton:top-picks") {
-        Column(Modifier.padding(bottom = 26.dp)) {
+        val desktop = LocalDesktopCompactHeadings.current
+        val gutter = if (desktop) DESKTOP_PAGE_GUTTER else PAGE_GUTTER
+        val spacing = if (desktop) DESKTOP_SHELF_SPACING else 14.dp
+        val bottomPadding = if (desktop) DESKTOP_SECTION_BOTTOM_PADDING else 26.dp
+        val shape = if (desktop) DesktopTopPickShape else TopPickShape
+        Column(Modifier.padding(bottom = bottomPadding)) {
             SectionHeaderSkeleton()
             BoxWithConstraints {
-                val cardWidth = topPickWidth(maxWidth)
+                val cardWidth = topPickWidth(maxWidth, desktop = desktop)
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = if (desktop) Modifier.padding(horizontal = gutter) else Modifier,
+                    contentPadding = if (desktop) PaddingValues(0.dp) else PaddingValues(horizontal = gutter),
+                    horizontalArrangement = Arrangement.spacedBy(spacing),
                     userScrollEnabled = false,
                 ) {
-                    items(2) {
+                    items(if (desktop) topPickCount(maxWidth) else 2) {
                         ShimmerBox(
                             modifier = Modifier.width(cardWidth).aspectRatio(TOP_PICK_RATIO),
-                            shape = TopPickShape,
+                            shape = shape,
                         )
                     }
                 }
@@ -276,13 +317,29 @@ private fun TopPickCard(
 ) {
     val text = cardText(pick, listenerName)
     val longPress = onLongPress?.let { { it(pick) } }
+    val desktop = LocalDesktopCompactHeadings.current
+    val shape = if (desktop) DesktopTopPickShape else TopPickShape
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val open = { onClick(pick, text.title) }
+    // A release card itself opens the album; its explicit Play button starts the collection.
+    val play = if (pick.kind == TopPickKind.LATEST_RELEASE && pick.browseId != null) {
+        shelfCollectionPlay(
+            ShelfItem(pick.title, pick.subtitle, pick.images.firstOrNull(), videoId = null, browseId = pick.browseId),
+            open,
+        )
+    } else {
+        open
+    }
     Box(
         modifier = modifier
             .aspectRatio(TOP_PICK_RATIO)
-            .clip(TopPickShape)
-            .thumbnailBorder(TopPickShape)
+            .clip(shape)
+            .thumbnailBorder(shape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .longPressMenuClickable(onClick = { onClick(pick, text.title) }, onLongClick = longPress)
+            .testTag("top-pick-${pick.kind.name}:${pick.title}")
+            .then(if (desktop) Modifier.hoverable(interaction) else Modifier)
+            .longPressMenuClickable(onClick = open, onLongClick = longPress)
             .contextClick(longPress),
     ) {
         val eyebrowColor: Color
@@ -325,8 +382,9 @@ private fun TopPickCard(
                 branded = false
             }
             TopPickKind.FEATURED_ARTIST -> {
+                val artPx = if (LocalDesktopCompactHeadings.current) CARD_ART_PX else HEADER_ART_PX
                 AsyncImage(
-                    model = pick.images.firstOrNull().croppedAt(HEADER_ART_PX * 3 / 4, HEADER_ART_PX).whenArtworkReady(),
+                    model = pick.images.firstOrNull().croppedAt(artPx * 3 / 4, artPx).whenArtworkReady(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -361,20 +419,39 @@ private fun TopPickCard(
                     .aspectRatio(730f / 484f),
             )
         }
-        CardCaption(text, eyebrowColor, Modifier.align(Alignment.BottomStart))
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()) {
+            if (desktop) {
+                // Reserve a compact slot above the caption so hovering never moves or covers its text.
+                Box(
+                    Modifier.fillMaxWidth().padding(end = 10.dp, bottom = 6.dp).height(30.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    if (hovered) ShelfPlayButton(onClick = play, backgroundAlpha = 0.32f)
+                }
+            }
+            CardCaption(text, eyebrowColor, Modifier.testTag("top-pick-caption"))
+        }
     }
 }
 
 @Composable
 private fun CardCaption(text: CardText, eyebrowColor: Color, modifier: Modifier) {
+    val desktop = LocalDesktopCompactHeadings.current
+    val captionPadding = if (desktop) 14.dp else 16.dp
+    val eyebrowSize = if (desktop) 11.5.sp else 13.sp
+    val eyebrowLine = if (desktop) 15.sp else 16.sp
+    val titleSize = if (desktop) 15.sp else 17.sp
+    val titleLine = if (desktop) 19.sp else 21.sp
+    val subtitleSize = if (desktop) 12.sp else 13.sp
+    val subtitleLine = if (desktop) 15.sp else 16.sp
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            .padding(start = captionPadding, end = captionPadding, bottom = captionPadding),
     ) {
         Text(
             text = text.eyebrow,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 16.sp),
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = eyebrowSize, lineHeight = eyebrowLine),
             color = eyebrowColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -382,8 +459,8 @@ private fun CardCaption(text: CardText, eyebrowColor: Color, modifier: Modifier)
         Text(
             text = text.title,
             style = MaterialTheme.typography.titleMedium.copy(
-                fontSize = 17.sp,
-                lineHeight = 21.sp,
+                fontSize = titleSize,
+                lineHeight = titleLine,
                 fontWeight = FontWeight.SemiBold,
             ),
             color = Color.White,
@@ -393,7 +470,7 @@ private fun CardCaption(text: CardText, eyebrowColor: Color, modifier: Modifier)
         if (text.subtitle.isNotBlank()) {
             Text(
                 text = text.subtitle,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 16.sp),
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = subtitleSize, lineHeight = subtitleLine),
                 color = Color.White.copy(alpha = 0.86f),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -446,8 +523,9 @@ private fun ReleaseArt(url: String?, modifier: Modifier, motion: CardMotionSourc
                     ),
                 ),
         )
+        val coverPx = if (LocalDesktopCompactHeadings.current) CARD_ART_PX else HEADER_ART_PX
         AsyncImage(
-            model = url.croppedAt(HEADER_ART_PX).whenArtworkReady(),
+            model = url.croppedAt(coverPx).whenArtworkReady(),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -512,7 +590,11 @@ private fun CardMotion(
     if (source == null || !LocalArtworkImages.current) return
     // Looked up whether or not the clip may play yet, so the answer is to hand
     // when it may, and the row knows which cards have one to give the slot to.
-    val clip by produceState<CanvasArtwork?>(null, source.key) { value = source.lookup() }
+    // Wait briefly so still covers and the Home feed finish decoding first.
+    val clip by produceState<CanvasArtwork?>(null, source.key) {
+        delay(MOTION_LOOKUP_DELAY_MS)
+        value = source.lookup()
+    }
     val slot = LocalClipSlot.current
     val reportFound by rememberUpdatedState(slot?.onClipFound)
     val found = clip != null
@@ -541,6 +623,10 @@ private fun CardMotion(
 
 /** The cover size the backdrop is cut from: it ends up 48px wide, so a small copy is plenty. */
 private const val BACKDROP_SOURCE_PX = 160
+/** Brief grace period before querying motion artwork so still thumbnails decode first. */
+private const val MOTION_LOOKUP_DELAY_MS = 400L
+/** Cap ambient card canvas loops at ~30fps to cut Skia redraw cost on 60–144Hz monitors. */
+private const val MIN_LOOP_FRAME_NS = 33_000_000L
 
 // ---- Made for You stations ---------------------------------------------------
 
@@ -609,6 +695,7 @@ private fun String?.whenArtworkReady(): String? = if (LocalArtworkImages.current
 
 /** One full breath of the stations' motion. Slow on purpose: it is a cover, not a spinner. */
 private const val STATION_PERIOD_MS = 9_000
+private const val MIN_LOOP_FRAME_MS = 33L
 
 /**
  * A 0→1 loop of [periodMs], held wherever it is while [LocalArtworkMotion] is
@@ -632,11 +719,17 @@ private fun loopPhase(periodMs: Int): State<Float> {
                 snapshotFlow { scrolling() }.first { !it }
                 last = Long.MIN_VALUE
             }
+            if (last != Long.MIN_VALUE) delay(MIN_LOOP_FRAME_MS)
             withFrameNanos { now ->
-                if (last != Long.MIN_VALUE) {
-                    phase.floatValue = (phase.floatValue + (now - last) / (periodMs * 1_000_000f)) % 1f
+                if (last == Long.MIN_VALUE) {
+                    last = now
+                } else {
+                    val elapsed = now - last
+                    if (elapsed >= MIN_LOOP_FRAME_NS) {
+                        phase.floatValue = (phase.floatValue + elapsed / (periodMs * 1_000_000f)) % 1f
+                        last = now
+                    }
                 }
-                last = now
             }
         }
     }
@@ -1476,17 +1569,25 @@ private fun spiral(path: Path, f: Frame) {
  */
 @Composable
 internal fun FindYourMoodShelf(onClick: (TopPickMood, String) -> Unit, onShowAll: () -> Unit) {
+    val desktop = LocalDesktopCompactHeadings.current
+    val gutter = if (desktop) DESKTOP_PAGE_GUTTER else PAGE_GUTTER
+    val spacing = if (desktop) DESKTOP_SHELF_SPACING else 14.dp
+    val bottomPadding = if (desktop) DESKTOP_SECTION_BOTTOM_PADDING else 26.dp
     val rowState = rememberLazyListState()
-    Column(Modifier.padding(bottom = 26.dp)) {
+    Column(Modifier.padding(bottom = bottomPadding)) {
         SectionHeader(stringResource(Res.string.find_your_mood), onShowAll = onShowAll)
-        PausedWhileScrolling(rowState) {
-            ShelfRow(
-                contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                state = rowState,
-            ) {
-                items(TopPickMood.entries.filter { it.isCoreMood }, key = { it.name }) { mood ->
-                    MoodTile(mood, onClick, Modifier.width(SHELF_CARD_WIDTH))
+        BoxWithConstraints {
+            val cardWidth = if (desktop) desktopShelfCardWidth(maxWidth, gutter) else SHELF_CARD_WIDTH
+            PausedWhileScrolling(rowState) {
+                ShelfRow(
+                    modifier = if (desktop) Modifier.padding(horizontal = gutter) else Modifier,
+                    contentPadding = if (desktop) PaddingValues(0.dp) else PaddingValues(horizontal = gutter),
+                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                    state = rowState,
+                ) {
+                    items(TopPickMood.entries.filter { it.isCoreMood }, key = { it.name }) { mood ->
+                        MoodTile(mood, onClick, Modifier.width(cardWidth))
+                    }
                 }
             }
         }
@@ -1505,16 +1606,19 @@ fun MoodGridPage(
     modifier: Modifier = Modifier,
     artworkMotion: Boolean = true,
 ) = CompositionLocalProvider(LocalArtworkMotion provides artworkMotion) {
+    val desktop = LocalDesktopCompactHeadings.current
+    val gutter = if (desktop) DESKTOP_PAGE_GUTTER else PAGE_GUTTER
+    val spacing = if (desktop) DESKTOP_SHELF_SPACING else LIBRARY_GRID_SPACING
     PausedWhileScrolling(gridState) {
         BoxWithConstraints(modifier.fillMaxSize()) {
-            val grid = libraryGrid(maxWidth - PAGE_GUTTER * 2)
+            val columns = if (desktop) desktopShelfCardCount(maxWidth) else libraryGrid(maxWidth - gutter * 2).columns
             LazyVerticalGrid(
-                columns = GridCells.Fixed(grid.columns),
+                columns = GridCells.Fixed(columns),
                 state = gridState,
                 contentPadding = contentPadding,
-                horizontalArrangement = Arrangement.spacedBy(LIBRARY_GRID_SPACING),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-                modifier = Modifier.padding(horizontal = PAGE_GUTTER),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalArrangement = Arrangement.spacedBy(if (desktop) 24.dp else 20.dp),
+                modifier = Modifier.padding(horizontal = gutter),
             ) {
                 gridItems(TopPickMood.entries, key = { it.name }) { mood ->
                     MoodTile(mood, onClick, Modifier.fillMaxWidth())
@@ -1527,31 +1631,34 @@ fun MoodGridPage(
 /** A mood's square tile and its name under it, sized like a [ShelfCard]. */
 @Composable
 private fun MoodTile(mood: TopPickMood, onClick: (TopPickMood, String) -> Unit, modifier: Modifier) {
+    val desktop = LocalDesktopCompactHeadings.current
+    val shape = RoundedCornerShape(if (desktop) 10.dp else 12.dp)
     val title = stringResource(mood.titleRes())
-    Column(modifier.clickable { onClick(mood, title) }) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .thumbnailBorder(RoundedCornerShape(12.dp)),
-        ) {
-            MoodArt(mood, mood.style(), Modifier.fillMaxSize(), square = true)
-            Icon(
-                painter = painterResource(Res.drawable.ic_logo),
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 8.dp, end = 8.dp)
-                    .height(11.dp)
-                    .aspectRatio(730f / 484f),
-            )
+    val open = { onClick(mood, title) }
+    val artwork: @Composable BoxScope.() -> Unit = {
+        MoodArt(mood, mood.style(), Modifier.fillMaxSize(), square = true)
+        Icon(
+            painter = painterResource(Res.drawable.ic_logo),
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 8.dp, end = 8.dp)
+                .height(11.dp)
+                .aspectRatio(730f / 484f),
+        )
+    }
+    Column(modifier.clickable(indication = null, interactionSource = null, onClick = open)) {
+        val cover = Modifier.fillMaxWidth().aspectRatio(1f).thumbnailBorder(shape).testTag("mood-art-${mood.name}")
+        if (desktop) {
+            ShelfArtwork(cover, shape, open, showMore = false, centerPlay = true, content = artwork)
+        } else {
+            Box(cover.clip(shape), content = artwork)
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(if (desktop) 8.dp else 10.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
+            style = if (desktop) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1599,6 +1706,7 @@ private fun ArtistCollageArt(
             2 -> listOf(Triple(0.40f, 0.28f, 0.60f), Triple(0.72f, 0.52f, 0.36f))
             else -> listOf(Triple(0.37f, 0.257f, 0.594f), Triple(0.76f, 0.48f, 0.333f), Triple(0.457f, 0.608f, 0.29f))
         }
+        val leadArtPx = if (LocalDesktopCompactHeadings.current) CARD_ART_PX else HEADER_ART_PX
         slots.zip(images).forEachIndexed { index, (slot, url) ->
             val (cx, cy, d) = slot
             val diameter = w * d
@@ -1607,7 +1715,7 @@ private fun ArtistCollageArt(
                 .size(diameter)
                 .clip(CircleShape)
             AsyncImage(
-                model = url.croppedAt(if (d > 0.5f) HEADER_ART_PX else CARD_ART_PX).whenArtworkReady(),
+                model = url.croppedAt(if (d > 0.5f) leadArtPx else CARD_ART_PX).whenArtworkReady(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = circle.background(Color.Black.copy(alpha = 0.18f)),
