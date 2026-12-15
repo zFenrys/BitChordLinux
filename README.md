@@ -26,10 +26,28 @@ I wanted a native desktop version on Fedora, so I forked it and fixed the things
 
 **My own changes**
 
-- **MPRIS working** on Linux (media widgets and keys), based on the upstream fix for MPRIS capability changes.
+- **MPRIS working** on Linux (media widgets and keys), based on the upstream fix for MPRIS capability changes, with proper seek, next/previous availability from the real queue, and opening YouTube links or local files.
 - **Lyrics no longer freeze** when the window loses focus (for example when it sits on a second monitor): the foreground check now uses `STARTED` instead of `RESUMED`.
 - **Restore last track and queue on startup**: the app remembers the last played track and the queue (also when it came from a playlist) and reopens paused, starting the track from the beginning.
-- **rpm and AppImage builds** for Fedora/Linux.
+- **Song/Video switch that actually switches**: it finds the official counterpart of the track, falls back gracefully when there is no catalogue version, and prefetches the other version in the background so switching is fast in both directions. The beta video player plays at full resolution with correct colours.
+- **Tray and mouse-wheel volume**: scroll on the tray icon to change volume; the tray menu has shuffle, repeat, copy YouTube Music link and a sleep timer. Wheel volume in the app handles fractional scrolling from touchpads and high-resolution wheels.
+- **Optional KDE accent colour**: off by default, toggle in Settings → Appearance; when on, the app follows your Plasma accent and updates live.
+- **rpm and AppImage builds** for Fedora/Linux, with fork versioning: stable releases look like `1.10.1.1` (upstream base plus a fork counter), test builds like `1.10.1.1-test.14.f1e44d0`.
+
+## Download
+
+- **Test builds**: every push to the `test` branch publishes a prerelease called [`test-latest`](https://github.com/zFenrys/BitChordLinux/releases/tag/test-latest) with an `.rpm` (Fedora / rpm-based distros) and an `.AppImage` (any other distro). It is the newest code, not a stable release.
+- **Stable releases**: published manually from the `main` branch when a version is ready, on the [releases page](https://github.com/zFenrys/BitChordLinux/releases).
+
+## Build it yourself
+
+You need JDK 21. Then, from the repository root, one command:
+
+```bash
+./build.sh
+```
+
+That produces the `.rpm` and the `.AppImage` in `dist/`, named after the next fork version (for example `1.10.1.1-local.abc1234`), so a hand-built package never masquerades as a release. No arguments or environment variables to remember.
 
 **Taken from other forks**
 
