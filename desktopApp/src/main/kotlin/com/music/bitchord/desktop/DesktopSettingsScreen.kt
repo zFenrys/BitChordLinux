@@ -700,6 +700,14 @@ internal fun DesktopSettingsScreen(
             DesktopAppearanceSettings::setReduceAnimation,
             icon = DesktopIcons.Settings.Animation,
         )
+        val trayPerformanceMode by DesktopAppearanceSettings.trayPerformanceMode.collectAsState()
+        toggle(
+            "Tray performance mode",
+            "Unload the interface while hidden in the system tray or minimized to save RAM and CPU. Music, MPRIS and Cross Control keep running; the interface reloads when reopened.",
+            trayPerformanceMode,
+            DesktopAppearanceSettings::setTrayPerformanceMode,
+            icon = DesktopIcons.Settings.Animation,
+        )
         toggle(
             "Reduce Blur",
             "Turn off blur effects across the interface for a lighter, more responsive experience.",

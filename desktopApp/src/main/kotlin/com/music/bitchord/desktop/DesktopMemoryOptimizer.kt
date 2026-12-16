@@ -1,6 +1,7 @@
 package com.music.bitchord.desktop
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -25,6 +26,19 @@ object DesktopMemoryOptimizer {
             DesktopPageMemoryPolicy.trimProcessMemory()
             runCatching { DesktopMediaCache.trim() }
             DesktopTrackLog.log("memory: trimmed inactive artwork, coil cache, idle runtimes, and media cache")
+            if (DesktopAppearanceSettings.trayPerformanceMode.value) {
+                delay(3_000L)
+                if (hidden.get()) {
+                    val before = DesktopPageMemoryPolicy.processResidentBytes()
+                    System.gc()
+                    delay(1_000L)
+                    if (hidden.get()) {
+                        DesktopPageMemoryPolicy.trimNativeHeapOnly()
+                        val after = DesktopPageMemoryPolicy.processResidentBytes()
+                        DesktopTrackLog.log("memory: tray GC rss before=" + before + " after=" + after)
+                    }
+                }
+            }
         }
     }
 }

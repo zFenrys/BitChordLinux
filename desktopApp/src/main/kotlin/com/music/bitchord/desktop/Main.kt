@@ -438,9 +438,17 @@ private fun desktopMain(
             LocalLyricAnimationAllowed provides lyricsAnimationAllowed,
             LocalDesktopWindowActions provides windowActions,
         ) {
-            ProvideDesktopPresentationLifecycle(visible && !state.isMinimized) {
-                DesktopFlyoutHost {
-                    BitChordDesktopApp(welcomeLaunch, pipHost, playbackService, startup)
+            val trayPerformanceMode by DesktopAppearanceSettings.trayPerformanceMode.collectAsState()
+            val presentationVisible = visible && !state.isMinimized
+            ProvideDesktopPresentationLifecycle(presentationVisible) {
+                // Tray performance mode: while hidden/minimized, do not keep the whole
+                // UI tree composed. Playback, MPRIS, tray and Cross Control live
+                // outside this Window and keep running. On show the UI recomposes
+                // at full quality, video included, no resolution cap.
+                if (presentationVisible || !trayPerformanceMode) {
+                    DesktopFlyoutHost {
+                        BitChordDesktopApp(welcomeLaunch, pipHost, playbackService, startup)
+                    }
                 }
             }
         }
