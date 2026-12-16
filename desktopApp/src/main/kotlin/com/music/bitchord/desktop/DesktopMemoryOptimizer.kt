@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object DesktopMemoryOptimizer {
     private val hidden = AtomicBoolean(false)
     private const val TRAY_POTOKEN_IDLE_MS = 30L * 1_000L
+    private const val TRAY_IDLE_TRIM_MS = 120L * 1_000L
     private const val TRAY_ONNX_IDLE_MS = 30L * 1_000L
 
     fun onWindowShown() { hidden.set(false) }
@@ -36,6 +37,25 @@ object DesktopMemoryOptimizer {
                         DesktopPageMemoryPolicy.trimNativeHeapOnly()
                         val after = DesktopPageMemoryPolicy.processResidentBytes()
                         DesktopTrackLog.log("memory: tray GC rss before=" + before + " after=" + after)
+                    }
+                }
+            }
+            // Second idle pass: the PoToken WebView only trims if already idle
+            // 30s at hide time; if it minted a token just before hiding it would
+            // stay resident forever. After 2 minutes hidden, close it for good
+            // (it recreates on next token request) and return pages again.
+            if (DesktopAppearanceSettings.trayPerformanceMode.value) {
+                delay(TRAY_IDLE_TRIM_MS)
+                if (hidden.get()) {
+                    DesktopPoTokenWebView.trimIfIdle(0L)
+                    System.gc()
+                    delay(1_000L)
+                    if (hidden.get()) {
+                        DesktopPageMemoryPolicy.trimNativeHeapOnly()
+                        DesktopTrackLog.log(
+                            "memory: tray idle trim rss=" +
+                                DesktopPageMemoryPolicy.processResidentBytes()
+                        )
                     }
                 }
             }
