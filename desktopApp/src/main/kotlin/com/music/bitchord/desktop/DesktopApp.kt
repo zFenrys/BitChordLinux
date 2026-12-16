@@ -3775,6 +3775,14 @@ internal fun BitChordDesktopApp(
 
     var mediaVersionJob by remember { mutableStateOf<Job?>(null) }
     var mediaVersionSwitching by remember { mutableStateOf(false) }
+    // Returning to a cover-only song after video: return the decoder/GL
+    // pages now, not only on tray close.
+    var previousWasVideo by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedSong?.videoId, selectedSong?.isVideo) {
+        val nowVideo = selectedSong?.isVideo == true
+        if (previousWasVideo && !nowVideo) DesktopMemoryOptimizer.onVideoEnded()
+        previousWasVideo = nowVideo
+    }
     // Warm the opposite Song/Video version shortly after a track starts, so
     // the switch click only pays stream preparation, not the lookup. The
     // result lands in YtMusicRepository's version caches; a miss stays
@@ -3859,6 +3867,15 @@ internal fun BitChordDesktopApp(
                         manualVideoKeys - entryKey - original.videoId
                     }
                 }
+                // A manual Song/Video switch is a statement about what should
+                // follow, not only this track: switching to audio turns on
+                // music-only for the queue/autoplay, switching back to video
+                // turns it off again.
+                DesktopContentPreferences.updatePreferMusicOnly(original.isVideo)
+                DesktopTrackLog.log(
+                    "version switch: preferMusicOnly=${original.isVideo} for following tracks",
+                )
+                if (original.isVideo) DesktopMemoryOptimizer.onVideoEnded()
                 liveQueue = updated
                 selectedSong = replacement
                 history = history.map { if (it.videoId == original.videoId) replacement else it }.distinctBy { it.videoId }

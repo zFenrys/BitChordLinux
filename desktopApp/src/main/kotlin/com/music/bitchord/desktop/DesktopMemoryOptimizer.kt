@@ -1,6 +1,7 @@
 package com.music.bitchord.desktop
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
@@ -13,6 +14,29 @@ object DesktopMemoryOptimizer {
     private const val TRAY_ONNX_IDLE_MS = 30L * 1_000L
 
     fun onWindowShown() { hidden.set(false) }
+
+    private var videoTrimJob: Job? = null
+
+    /**
+     * Video just ended or the listener switched to audio-only while the
+     * window stays open. The decoder closes on its own; this returns the
+     * native/GL pages it held instead of waiting for a tray close.
+     * Debounced so rapid track changes coalesce into one trim.
+     */
+    @Synchronized
+    fun onVideoEnded() {
+        videoTrimJob?.cancel()
+        videoTrimJob = DesktopApplicationResources.owner.scope.launch(Dispatchers.IO) {
+            delay(4_000L)
+            val before = DesktopPageMemoryPolicy.processResidentBytes()
+            DesktopPageMemoryPolicy.trimProcessMemory()
+            System.gc()
+            delay(1_000L)
+            DesktopPageMemoryPolicy.trimNativeHeapOnly()
+            val after = DesktopPageMemoryPolicy.processResidentBytes()
+            DesktopTrackLog.log("memory: video-ended trim rss before=$before after=$after")
+        }
+    }
 
     fun onWindowHidden() {
         // Tray close and WindowState can report the same hidden episode. Never
