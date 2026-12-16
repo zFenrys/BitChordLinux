@@ -97,6 +97,7 @@ internal object DesktopAppearanceSettings {
     private val _animateLyricsWhileUnfocused = flag(KEY_ANIMATE_LYRICS_WHILE_UNFOCUSED, false)
     private val _reduceDynamicBlur = flag(KEY_REDUCE_DYNAMIC_BLUR, false)
     private val _trayPerformanceMode = flag(KEY_TRAY_PERFORMANCE_MODE, true)
+    private val _disposeWindowInTray = flag(KEY_DISPOSE_WINDOW_IN_TRAY, false)
     private val _disableBlendEffects = flag(KEY_DISABLE_BLEND_EFFECTS, false)
     private val _blurPreferences = DesktopBlurArea.entries.associateWith { flag(it.preferenceKey, true) }
     private val _performanceProfile = MutableStateFlow(
@@ -123,6 +124,9 @@ internal object DesktopAppearanceSettings {
 
     /** Unload the main UI tree while hidden in tray/minimized; playback keeps running. */
     val trayPerformanceMode: StateFlow<Boolean> = _trayPerformanceMode
+
+    /** Experiment: fully dispose the main Window in tray to release the GL surface. */
+    val disposeWindowInTray: StateFlow<Boolean> = _disposeWindowInTray
 
     /** Shows player icons, text and dark menus in plain white instead of tinting them with the artwork. */
     val disableBlendEffects: StateFlow<Boolean> = _disableBlendEffects
@@ -166,6 +170,9 @@ internal object DesktopAppearanceSettings {
     fun setTrayPerformanceMode(value: Boolean) =
         write(KEY_TRAY_PERFORMANCE_MODE, value, _trayPerformanceMode)
 
+    fun setDisposeWindowInTray(value: Boolean) =
+        write(KEY_DISPOSE_WINDOW_IN_TRAY, value, _disposeWindowInTray)
+
     fun setDisableBlendEffects(value: Boolean) = write(KEY_DISABLE_BLEND_EFFECTS, value, _disableBlendEffects)
 
     fun setPerformanceProfile(profile: DesktopPerformanceProfile) {
@@ -196,6 +203,7 @@ internal object DesktopAppearanceSettings {
     internal const val KEY_ANIMATE_LYRICS_WHILE_UNFOCUSED = "animate_lyrics_while_unfocused"
     internal const val KEY_REDUCE_DYNAMIC_BLUR = "reduce_dynamic_blur"
     internal const val KEY_TRAY_PERFORMANCE_MODE = "tray_performance_mode"
+    internal const val KEY_DISPOSE_WINDOW_IN_TRAY = "dispose_window_in_tray"
     internal const val KEY_DISABLE_BLEND_EFFECTS = "disable_blend_effects"
     internal const val KEY_PERFORMANCE_PROFILE = "performance_profile"
     internal const val KEY_MICA_SIDEBAR = "mica_sidebar"

@@ -118,6 +118,20 @@ private fun desktopMain(
     // Closing puts the window away rather than ending the process, while there is a tray icon to
     // bring it back from — see [DesktopWindowVisibility].
     val visible by DesktopWindowVisibility.visible.collectAsState()
+    val disposeWindowInTray by DesktopAppearanceSettings.disposeWindowInTray.collectAsState()
+    var windowDisposed by remember { mutableStateOf(false) }
+    // Experiment: a few seconds after hiding to tray (not minimize), remove the
+    // main Window from composition entirely so the GL surface/context are
+    // released. Background host, tray and PiP live outside it and keep running.
+    // Showing again recreates the Window with the saved state/bounds.
+    LaunchedEffect(visible, disposeWindowInTray) {
+        if (visible || !disposeWindowInTray) {
+            windowDisposed = false
+        } else {
+            delay(5_000L)
+            if (!DesktopWindowVisibility.visible.value) windowDisposed = true
+        }
+    }
     val raiseRequest by DesktopWindowVisibility.raiseRequest.collectAsState()
     // Hoisted so the player can fill the screen and system caption actions stay synchronized.
     val placement by DesktopWindowMode.placement.collectAsState()
@@ -158,10 +172,9 @@ private fun desktopMain(
     // Background transport services and PiP stay independent of main-window visibility.
     if (backgroundReady) DesktopBackgroundPlaybackHost(playbackService, pipHost)
     DesktopPipHostWindow(pipHost, x11WindowScale)
-    // Keep the main Window IN composition when hidden to tray or PiP, just like 1.9.3.
-    // Its Compose page state, Home scroll and native peer survive show/hide cycles.
-    // The playback engine stays process-owned; no stream or UI reconstruction on restore.
-    Window(
+    // Keep the main Window IN composition when hidden to tray or PiP, just like 1.9.3,
+    // unless the dispose-window experiment is enabled (see above).
+    if (!windowDisposed) Window(
         onCloseRequest = closeWindow,
         visible = visible,
         title = "BitChord",

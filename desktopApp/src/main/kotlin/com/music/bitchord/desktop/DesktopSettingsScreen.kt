@@ -708,6 +708,14 @@ internal fun DesktopSettingsScreen(
             DesktopAppearanceSettings::setTrayPerformanceMode,
             icon = DesktopIcons.Settings.Animation,
         )
+        val disposeWindowInTray by DesktopAppearanceSettings.disposeWindowInTray.collectAsState()
+        toggle(
+            "Dispose window in tray (experiment)",
+            "Fully destroy the main window a few seconds after hiding it in the system tray, releasing the graphics surface to save more RAM. The window is recreated when reopened; music, MPRIS and Cross Control keep running.",
+            disposeWindowInTray,
+            DesktopAppearanceSettings::setDisposeWindowInTray,
+            icon = DesktopIcons.Settings.Animation,
+        )
         toggle(
             "Reduce Blur",
             "Turn off blur effects across the interface for a lighter, more responsive experience.",
