@@ -14,8 +14,25 @@ internal object DesktopYouTubePlayback {
             filesDir = DesktopMediaCache.directory.toFile(),
             store = DesktopInnerTubeXStore,
             poTokenProvider = PoTokenGenerator(
-                createMinter = { DesktopPoTokenWebView.getNewPoTokenGenerator() },
-                available = { DesktopPoTokenWebView.available },
+                createMinter = {
+                    if (DesktopAppearanceSettings.poTokenSubprocess.value) {
+                        DesktopTrackLog.log("potoken: subprocess toggle on, obtaining helper")
+                        runCatching { DesktopPoTokenSubprocess.obtain() }
+                            .onFailure {
+                                DesktopTrackLog.log(
+                                    "potoken: helper unavailable, falling back in-process: " +
+                                        it.javaClass.simpleName + ": " + it.message
+                                )
+                            }
+                            .getOrElse { DesktopPoTokenWebView.getNewPoTokenGenerator() }
+                    } else {
+                        DesktopPoTokenWebView.getNewPoTokenGenerator()
+                    }
+                },
+                available = {
+                    DesktopAppearanceSettings.poTokenSubprocess.value ||
+                        DesktopPoTokenWebView.available
+                },
             ).asTokenProvider(),
         )
     }

@@ -42,7 +42,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.swing.Swing
 import org.jetbrains.compose.resources.painterResource
 
-fun main() {
+fun main(args: Array<String>) {
+    if ("--potoken-helper" in args) {
+        kotlin.system.exitProcess(DesktopPoTokenHelperMain.run())
+    }
     // A second launch (AppImage, .desktop, package) must bring the running window forward, not start another copy.
     if (!DesktopSingleInstance.acquireOrSignal()) kotlin.system.exitProcess(0)
     DesktopStartupDiagnostics.processEntry()
@@ -111,6 +114,7 @@ private fun desktopMain(
         withContext(Dispatchers.IO) {
             runCatching { DesktopPresence.install(DesktopApplicationResources.owner) }
                 .onFailure { DesktopTrackLog.log("presence initialization failed: ${it.javaClass.simpleName}") }
+            DesktopPoTokenSubprocess.prewarm()
             DesktopAppleMusicCanvas.warmToken()
             DesktopSpotifyLibraryAuth.warmTokens()
         }

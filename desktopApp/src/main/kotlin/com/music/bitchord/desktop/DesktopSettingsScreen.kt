@@ -716,6 +716,14 @@ internal fun DesktopSettingsScreen(
             DesktopAppearanceSettings::setDisposeWindowInTray,
             icon = DesktopIcons.Settings.Animation,
         )
+        val poTokenSubprocess by DesktopAppearanceSettings.poTokenSubprocess.collectAsState()
+        toggle(
+            "PoToken subprocess (experiment)",
+            "Mint YouTube PoTokens in a child process so WebKit and its font stack never load into the main app, saving roughly 340 MB. Falls back to in-process minting if the helper fails.",
+            poTokenSubprocess,
+            DesktopAppearanceSettings::setPoTokenSubprocess,
+            icon = DesktopIcons.Settings.Animation,
+        )
         toggle(
             "Reduce Blur",
             "Turn off blur effects across the interface for a lighter, more responsive experience.",

@@ -98,6 +98,7 @@ internal object DesktopAppearanceSettings {
     private val _reduceDynamicBlur = flag(KEY_REDUCE_DYNAMIC_BLUR, false)
     private val _trayPerformanceMode = flag(KEY_TRAY_PERFORMANCE_MODE, true)
     private val _disposeWindowInTray = flag(KEY_DISPOSE_WINDOW_IN_TRAY, false)
+    private val _poTokenSubprocess = flag(KEY_POTOKEN_SUBPROCESS, false)
     private val _disableBlendEffects = flag(KEY_DISABLE_BLEND_EFFECTS, false)
     private val _blurPreferences = DesktopBlurArea.entries.associateWith { flag(it.preferenceKey, true) }
     private val _performanceProfile = MutableStateFlow(
@@ -127,6 +128,9 @@ internal object DesktopAppearanceSettings {
 
     /** Experiment: fully dispose the main Window in tray to release the GL surface. */
     val disposeWindowInTray: StateFlow<Boolean> = _disposeWindowInTray
+
+    /** Experiment: mint PoTokens in a child process so WebKit never loads here. */
+    val poTokenSubprocess: StateFlow<Boolean> = _poTokenSubprocess
 
     /** Shows player icons, text and dark menus in plain white instead of tinting them with the artwork. */
     val disableBlendEffects: StateFlow<Boolean> = _disableBlendEffects
@@ -173,6 +177,9 @@ internal object DesktopAppearanceSettings {
     fun setDisposeWindowInTray(value: Boolean) =
         write(KEY_DISPOSE_WINDOW_IN_TRAY, value, _disposeWindowInTray)
 
+    fun setPoTokenSubprocess(value: Boolean) =
+        write(KEY_POTOKEN_SUBPROCESS, value, _poTokenSubprocess)
+
     fun setDisableBlendEffects(value: Boolean) = write(KEY_DISABLE_BLEND_EFFECTS, value, _disableBlendEffects)
 
     fun setPerformanceProfile(profile: DesktopPerformanceProfile) {
@@ -204,6 +211,7 @@ internal object DesktopAppearanceSettings {
     internal const val KEY_REDUCE_DYNAMIC_BLUR = "reduce_dynamic_blur"
     internal const val KEY_TRAY_PERFORMANCE_MODE = "tray_performance_mode"
     internal const val KEY_DISPOSE_WINDOW_IN_TRAY = "dispose_window_in_tray"
+    internal const val KEY_POTOKEN_SUBPROCESS = "potoken_subprocess"
     internal const val KEY_DISABLE_BLEND_EFFECTS = "disable_blend_effects"
     internal const val KEY_PERFORMANCE_PROFILE = "performance_profile"
     internal const val KEY_MICA_SIDEBAR = "mica_sidebar"

@@ -220,8 +220,22 @@ internal object DesktopSpotifyLibraryAuth {
         val preferChromium = (!fxStartedProvider() || webEngineFailedInSession) && chromiumAvailableProvider()
         if (preferChromium) {
             chromiumHarvester(cookie)?.let { return it }
+            if (DesktopAppearanceSettings.poTokenSubprocess.value && !fxStartedProvider()) {
+                DesktopTrackLog.log(
+                    "spotify: Chromium capture failed; not starting JavaFX in main " +
+                        "while poToken subprocess experiment is on"
+                )
+                return null
+            }
             DesktopTrackLog.log("spotify: Chromium capture failed; falling back to JavaFX WebView")
             return webEngineHarvester(cookie)
+        }
+        if (DesktopAppearanceSettings.poTokenSubprocess.value && !fxStartedProvider()) {
+            DesktopTrackLog.log(
+                "spotify: Chromium unavailable; not starting JavaFX in main " +
+                    "while poToken subprocess experiment is on"
+            )
+            return null
         }
         webEngineHarvester(cookie)?.let { return it }
         DesktopTrackLog.log("spotify: JavaFX token capture unavailable; trying local Chromium")
