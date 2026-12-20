@@ -1,7 +1,5 @@
 package com.music.bitchord.desktop
 
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.Icons
 import com.music.bitchord.ui.cursor.handCursor
 import com.music.bitchord.ui.cursor.Button
 import com.music.bitchord.ui.cursor.IconButton
@@ -7573,7 +7571,7 @@ internal fun DesktopFrame(
                                 ) {
                                     IconButton(onClick = onBack, enabled = canGoBack, modifier = Modifier.size(26.dp)) {
                                         Icon(
-                                            Icons.AutoMirrored.Rounded.ArrowBack,
+                                            DesktopIcons.Navigation.ArrowBack,
                                             DesktopStrings["back", "Back"],
                                             tint = if (canGoBack) DesktopForeground.copy(alpha = 0.7f) else DesktopSecondary.copy(alpha = 0.25f),
                                             modifier = Modifier.size(16.dp),
