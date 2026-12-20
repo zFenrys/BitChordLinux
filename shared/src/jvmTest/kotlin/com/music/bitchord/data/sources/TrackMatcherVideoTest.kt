@@ -56,6 +56,20 @@ class TrackMatcherVideoTest {
         assertNull(TrackMatcher.bestVideoForExplicitSwitch(listOf(unknown), target))
     }
 
+    @Test fun differentCjkQuotedTitleBySameArtistIsRefused() {
+        val target = TrackMatcher.targetOf(
+            song("audio1", "藍井エイル「クロイウタ」Music Video", "Eir Aoi", duration = "4:05"),
+        )
+        val wrong = song(
+            "video1",
+            "藍井エイル「アクセンティア」Music Video（PS Vitaゲーム主題歌）",
+            "Eir Aoi",
+            duration = "4:10",
+            isVideo = true,
+        )
+        assertNull(TrackMatcher.bestVideoForExplicitSwitch(listOf(wrong), target))
+    }
+
     @Test fun audioRowIsNotAVideoCandidate() {
         val target = TrackMatcher.targetOf(song("audio1", "A Beautiful Song", "Keigo Hoashi"))
         val audio = song("audio2", "A Beautiful Song", "MONACA", duration = "3:31", isVideo = false)

@@ -158,6 +158,14 @@ object TrackMatcher {
             .mapNotNull { candidate ->
                 val got = parseTitle(candidate.title, candidate.artist)
                 if (wanted.core != got.core || wanted.versions != got.versions) return@mapNotNull null
+                // CJK corner-bracket titles can collapse to the same
+                // artist-plus-packaging core once the quoted title is
+                // treated as an aside (Kuroi Uta matched a different Eir
+                // Aoi video this way). The quoted identity itself must be
+                // present in the candidate's raw title.
+                if (wanted.core.any { it.code > 0x2FFF } &&
+                    wanted.core !in normalize(candidate.title).replace(Regex("[\\s\\p{Punct}]+"), "")
+                ) return@mapNotNull null
                 val artist = artistScore(target.artist, candidate.artist) ?: return@mapNotNull null
                 val duration = target.durationSec?.let { expected ->
                     secondsOf(candidate.durationText)?.let { actual -> -abs(expected - actual) }
