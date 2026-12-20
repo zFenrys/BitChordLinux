@@ -1453,6 +1453,11 @@ internal object DesktopConnectHost {
     val pendingPairRequest: StateFlow<ConnectPendingPairRequest?> = _pendingPairRequest.asStateFlow()
 
     @Volatile private var server: DesktopConnectServer? = null
+    // True while an official Connect session owns the phone: the legacy
+    // Cross Control server stays down instead of running a second
+    // discovery/session stack against the same device. The user's enabled
+    // preference is untouched and the server returns on disconnect.
+    @Volatile private var suppressedByOfficial = false
     private var snapshotForwardJob: Job? = null
     private var pairForwardJob: Job? = null
     private var attachedService: DesktopPlaybackService? = null
@@ -1461,7 +1466,7 @@ internal object DesktopConnectHost {
     fun attach(service: DesktopPlaybackService) {
         CrossControlLog.sink = { DesktopTrackLog.log(it) }
         attachedService = service
-        if (_enabled.value) {
+        if (_enabled.value && !suppressedByOfficial) {
             startInternal(service)
         }
         PhoneConnectController.attachService(service)
@@ -1481,9 +1486,23 @@ internal object DesktopConnectHost {
         _enabled.value = value
         persistence.saveBoolean(KEY_ENABLED, value)
         if (value) {
-            attachedService?.let(::startInternal)
+            if (!suppressedByOfficial) attachedService?.let(::startInternal)
         } else {
             stopInternal()
+        }
+    }
+
+    @Synchronized
+    fun setSuppressedByOfficial(value: Boolean) {
+        if (suppressedByOfficial == value) return
+        suppressedByOfficial = value
+        if (value) {
+            if (server != null) {
+                DesktopTrackLog.log("connect: legacy Cross Control paused while official Connect is active")
+                stopInternal()
+            }
+        } else if (_enabled.value) {
+            attachedService?.let(::startInternal)
         }
     }
 

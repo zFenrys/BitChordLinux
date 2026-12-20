@@ -121,6 +121,7 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
         OfficialConnectController.setPlayerListener(null)
         PhoneConnectController.setOfficialControlHandler(null)
         PhoneConnectController.clearOfficialRemote()
+        DesktopConnectHost.setSuppressedByOfficial(false)
         restoreStash()
         resetDefaultSpeakerPolicy()
         lastSpeaker = OfficialConnectSpeaker.NONE
@@ -130,6 +131,7 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
     }
 
     override fun onOfficialSessionConnected(peer: Hello) {
+        DesktopConnectHost.setSuppressedByOfficial(true)
         // New session: the default-speaker choice re-arms exactly once.
         resetDefaultSpeakerPolicy()
         scope.launch {
@@ -139,6 +141,7 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
     }
 
     override fun onOfficialSessionDisconnected(peer: Hello?) {
+        DesktopConnectHost.setSuppressedByOfficial(false)
         resetDefaultSpeakerPolicy()
         scope.launch {
             PhoneConnectController.clearOfficialRemote()
