@@ -65,6 +65,17 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
     private var stash: LocalStash? = null
     private var conflictLogged: Boolean = false
     private var lastAdoptedUpcomingIds: List<String>? = null
+    // Default-speaker policy, once per session: see shouldDefaultTakeOver.
+    private var defaultTakeoverAttempted: Boolean = false
+    private var explicitPhoneChoice: Boolean = false
+    private var defaultTakeoverJob: Job? = null
+
+    private fun resetDefaultSpeakerPolicy() {
+        defaultTakeoverJob?.cancel()
+        defaultTakeoverJob = null
+        defaultTakeoverAttempted = false
+        explicitPhoneChoice = false
+    }
     // Wire-queue cache: the publish loop ticks every 250ms, but the queue
     // window only changes when the live queue object, track, or duration
     // does. Rebuilding 171 track frames per tick is pure waste.
@@ -111,11 +122,14 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
         PhoneConnectController.setOfficialControlHandler(null)
         PhoneConnectController.clearOfficialRemote()
         restoreStash()
+        resetDefaultSpeakerPolicy()
         lastSpeaker = OfficialConnectSpeaker.NONE
         this.service = null
     }
 
     override fun onOfficialSessionConnected(peer: Hello) {
+        // New session: the default-speaker choice re-arms exactly once.
+        resetDefaultSpeakerPolicy()
         scope.launch {
             DesktopTrackLog.log("connect: player bridge attached to ${peer.name}")
             publishLocal(force = true)
@@ -123,6 +137,7 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
     }
 
     override fun onOfficialSessionDisconnected(peer: Hello?) {
+        resetDefaultSpeakerPolicy()
         scope.launch {
             PhoneConnectController.clearOfficialRemote()
             if (lastSpeaker == OfficialConnectSpeaker.DESKTOP) {
@@ -187,6 +202,8 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
         PhoneConnectController.clearOfficialRemote()
         lastSpeaker = OfficialConnectSpeaker.DESKTOP
         conflictLogged = false
+        defaultTakeoverAttempted = true
+        explicitPhoneChoice = false
         val index = load.index.coerceIn(tracks.indices)
         service.loadRemoteQueue(
             tracks = tracks.map { it.toConnectTrack() },
@@ -216,6 +233,10 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
     /** Phone explicitly took playback back: stop being the speaker. */
     private fun applyRelease(release: Release) {
         val service = service ?: return
+        // Explicit phone choice: respected until the next connection.
+        explicitPhoneChoice = true
+        defaultTakeoverJob?.cancel()
+        defaultTakeoverJob = null
         lastSpeaker = OfficialConnectSpeaker.PHONE
         if (release.stop) {
             // Direct engine pause, because service.pause() would route to
@@ -253,6 +274,9 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
         stashLocal()
         val sent = OfficialConnectController.sendLoad(load)
         if (sent) {
+            explicitPhoneChoice = true
+            defaultTakeoverJob?.cancel()
+            defaultTakeoverJob = null
             lastSpeaker = OfficialConnectSpeaker.PHONE
             DesktopTrackLog.log("connect: playback handed to ${snapshot.connectedPeerName ?: "phone"}")
         }
@@ -299,6 +323,8 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
                 publishLocal(force = true)
             }
         }
+        defaultTakeoverAttempted = true
+        explicitPhoneChoice = false
         DesktopTrackLog.log("connect: playback taken back to this computer")
         return true
     }
@@ -337,7 +363,13 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
             },
             shuffle = service?.shuffleState?.value ?: false,
         )
-        return OfficialConnectController.sendLoad(load)
+        val sent = OfficialConnectController.sendLoad(load)
+        if (sent) {
+            explicitPhoneChoice = true
+            defaultTakeoverJob?.cancel()
+            defaultTakeoverJob = null
+        }
+        return sent
     }
 
     private fun applyRemote(snapshot: OfficialConnectRemoteSnapshot) {
@@ -431,6 +463,50 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
         if (!applied && !conflictLogged) {
             conflictLogged = true
             DesktopTrackLog.log("connect: official mirror suppressed; another remote owns the player")
+        }
+        if (applied) maybeScheduleDefaultTakeover()
+    }
+
+    /**
+     * This computer is the speaker by default: once per session, shortly
+     * after the phone first shows as speaker with a track (the short wait
+     * lets its queue arrive), take playback here at the same place. The
+     * phone stays a remote: changing track there controls this computer.
+     * An explicit Play on phone / Release cancels and is respected until
+     * the next connection; later state frames never re-arm this.
+     */
+    private fun maybeScheduleDefaultTakeover() {
+        val snapshot = OfficialConnectController.state.value
+        if (!shouldDefaultTakeOver(
+                playHereByDefault = snapshot.playHereByDefault,
+                alreadyAttempted = defaultTakeoverAttempted,
+                explicitPhoneChoice = explicitPhoneChoice,
+                phoneIsSpeaker = snapshot.remote.phoneIsSpeaker,
+                hasTrack = snapshot.remote.state?.track != null,
+            )
+        ) return
+        if (defaultTakeoverJob?.isActive == true) return
+        defaultTakeoverJob = scope.launch {
+            delay(800L)
+            defaultTakeoverJob = null
+            val current = OfficialConnectController.state.value
+            if (!shouldDefaultTakeOver(
+                    playHereByDefault = current.playHereByDefault,
+                    alreadyAttempted = defaultTakeoverAttempted,
+                    explicitPhoneChoice = explicitPhoneChoice,
+                    phoneIsSpeaker = current.remote.phoneIsSpeaker,
+                    hasTrack = current.remote.state?.track != null,
+                )
+            ) return@launch
+            defaultTakeoverAttempted = true
+            DesktopTrackLog.log(
+                "connect: phone is speaker; taking playback to this computer by default",
+            )
+            val ok = takeBackHere()
+            DesktopTrackLog.log(
+                if (ok) "connect: default takeover succeeded speaker=DESKTOP"
+                else "connect: default takeover failed; phone remains speaker this session",
+            )
         }
     }
 

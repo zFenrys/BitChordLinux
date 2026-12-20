@@ -208,6 +208,33 @@ private fun OfficialConnectMainCard(state: OfficialConnectSnapshot) {
                 onClick = { OfficialConnectController.setOwnForm("desktop") },
             )
         }
+
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Spacer(Modifier.width(32.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Play on This Computer by Default",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = DesktopForeground,
+                )
+                Text(
+                    "When a phone connects while it is playing, playback moves " +
+                        "here and the phone stays a remote. Choosing Play on " +
+                        "phone is respected until the next connection.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DesktopSecondary,
+                )
+            }
+            Switch(
+                checked = state.playHereByDefault,
+                onCheckedChange = OfficialConnectController::setPlayHereByDefault,
+            )
+        }
     }
 }
 

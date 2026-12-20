@@ -459,6 +459,21 @@ class DesktopPlaybackEngine internal constructor(
     // ---- the surface the application uses -------------------------------
 
     /**
+     * Same-upload Song/Video switch: the audio deck keeps playing, but the
+     * published song must become the chosen rendition. The video session is
+     * clocked by this state; leaving the old row here (audio-only flag after
+     * a takeover adopted it) meant no session ever started and the panel
+     * stayed black with loading forever.
+     */
+    fun updateCurrentSongPresentation(replacement: Song): Boolean {
+        if (_state.value.song?.videoId != replacement.videoId) return false
+        _state.update { state ->
+            if (state.song?.videoId == replacement.videoId) state.copy(song = replacement) else state
+        }
+        return _state.value.song?.videoId == replacement.videoId
+    }
+
+    /**
      * Prepare an alternate audio/video rendition while the current audio remains audible.
      * The audio thread validates the expected song before an atomic deck replacement.
      */

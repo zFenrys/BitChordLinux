@@ -47,6 +47,13 @@ data class OfficialConnectStored(
     val enabled: Boolean = true,
     /** How phones show this computer: laptop or desktop (Hello form factor). */
     val deviceForm: String = "desktop",
+    /**
+     * This computer is the speaker by default: when a session is
+     * established and the phone is playing, playback moves here once and
+     * the phone stays a remote. An explicit Play on phone / Release in
+     * that session is respected until the next connection.
+     */
+    val playHereByDefault: Boolean = true,
     val phones: List<OfficialConnectPairedPhone> = emptyList(),
 )
 
@@ -118,6 +125,7 @@ class OfficialConnectStore(
         enabled: Boolean? = null,
         deviceName: String? = null,
         deviceForm: String? = null,
+        playHereByDefault: Boolean? = null,
     ): Pair<OfficialConnectStored, OfficialConnectOwnIdentity> = synchronized(lock) {
         // Saving a preference (including turning Connect off) must never
         // prompt for the wallet: key migration waits for actual use.
@@ -127,6 +135,7 @@ class OfficialConnectStore(
             deviceName = deviceName?.trim()?.take(64)?.takeIf { it.isNotBlank() }
                 ?: current.deviceName,
             deviceForm = deviceForm?.let(::normalizeForm) ?: normalizeForm(current.deviceForm),
+            playHereByDefault = playHereByDefault ?: current.playHereByDefault,
         )
         if (updated != current) saveLocked(updated)
         updated to ownIdentity(updated)

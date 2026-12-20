@@ -54,6 +54,8 @@ data class OfficialConnectPairingUi(
 
 data class OfficialConnectSnapshot(
     val enabled: Boolean = true,
+    /** Take playback to this computer once per session; see store doc. */
+    val playHereByDefault: Boolean = true,
     val ownName: String = OfficialConnectStore.defaultDeviceName(),
     val ownForm: String = "desktop",
     val scanning: Boolean = false,
@@ -211,6 +213,16 @@ object OfficialConnectController {
             log("connect: enabled by user")
             if (pageVisible && !_state.value.connected) scan() else ensureConnected()
         }
+    }
+
+    fun setPlayHereByDefault(playHereByDefault: Boolean) {
+        if (_state.value.playHereByDefault == playHereByDefault) return
+        _state.update { it.copy(playHereByDefault = playHereByDefault) }
+        scope.launch {
+            runCatching { store.updatePreferences(playHereByDefault = playHereByDefault) }
+                .onFailure { log("connect: could not save play-here default: ${it.message ?: it.javaClass.simpleName}") }
+        }
+        log("connect: play on this computer by default ${if (playHereByDefault) "on" else "off"}")
     }
 
     fun setOwnName(name: String) {
@@ -507,6 +519,7 @@ object OfficialConnectController {
                 it.copy(
                     ownName = own.name,
                     ownForm = own.form,
+                    playHereByDefault = stored.playHereByDefault,
                     pairedPhones = pairedPhoneUis(stored),
                     keyCustody = store.custodyDescription(stored),
                 )
@@ -1114,6 +1127,7 @@ object OfficialConnectController {
         val enabled = stored?.enabled ?: true
         return OfficialConnectSnapshot(
             enabled = enabled,
+            playHereByDefault = stored?.playHereByDefault ?: true,
             ownName = stored?.deviceName?.trim()?.takeIf { it.isNotBlank() }
                 ?: OfficialConnectStore.defaultDeviceName(),
             ownForm = OfficialConnectStore.normalizeForm(stored?.deviceForm),

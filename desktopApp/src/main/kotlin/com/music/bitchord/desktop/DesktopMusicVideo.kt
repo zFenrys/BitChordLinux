@@ -38,6 +38,9 @@ internal data class MusicVideoResources(
 
 internal class VideoResolveTimeoutException(message: String) : Exception(message)
 
+/** A visible video surface with no frame and no failure ends here, never black forever. */
+internal const val VIDEO_SURFACE_TIMEOUT_MS = 30_000L
+
 /** One audio-clocked decoder shared by the currently visible surfaces. */
 internal class DesktopVideoSession(
     private val scope: CoroutineScope,
@@ -440,6 +443,21 @@ internal fun DesktopMusicVideoSurface(
         }
     }
     LaunchedEffect(id, submitted.value) { report(submitted.value) }
+    // Surface-level finite guarantee: the session watchdog only arms when
+    // the local clock carries this video. If it never does (phone is the
+    // speaker, clock on another track, presentation mismatch), the panel
+    // must still end in a clear message with Retry instead of black
+    // loading forever.
+    var surfaceRetryNonce by remember(id) { mutableStateOf(0) }
+    var surfaceTimedOut by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(id, visible, dimensions, failed, surfaceRetryNonce) {
+        if (visible && dimensions == null && !failed) {
+            delay(VIDEO_SURFACE_TIMEOUT_MS)
+            surfaceTimedOut = true
+        } else {
+            surfaceTimedOut = false
+        }
+    }
     val size = dimensions
     if (size != null) {
         val painter = remember(id, size, current) {
@@ -449,14 +467,19 @@ internal fun DesktopMusicVideoSurface(
         }
         Image(painter = painter, contentDescription = null, modifier = modifier,
             contentScale = if (fit) ContentScale.Fit else ContentScale.Crop)
-    } else if (failed && visible && showFailure) androidx.compose.foundation.layout.Box(modifier.background(androidx.compose.ui.graphics.Color.Black),
+    } else if ((failed || surfaceTimedOut) && visible && showFailure) androidx.compose.foundation.layout.Box(modifier.background(androidx.compose.ui.graphics.Color.Black),
         contentAlignment = androidx.compose.ui.Alignment.Center) {
         androidx.compose.foundation.layout.Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
             androidx.compose.material3.Text(
-                failureMessage ?: "Video unavailable — audio keeps playing.",
+                failureMessage
+                    ?: "Video did not start on this computer — audio keeps playing.",
                 color = androidx.compose.ui.graphics.Color.White,
             )
-            TextButton(onClick = DesktopMusicVideo::retry) { androidx.compose.material3.Text("Retry video") }
+            TextButton(onClick = {
+                surfaceTimedOut = false
+                surfaceRetryNonce++
+                DesktopMusicVideo.retry()
+            }) { androidx.compose.material3.Text("Retry video") }
         }
     }
 }

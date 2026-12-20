@@ -3837,7 +3837,8 @@ internal fun BitChordDesktopApp(
     LaunchedEffect(selectedSong?.videoId, selectedSong?.isVideo, videoBetaEnabled, activeAccountId) {
         val song = selectedSong ?: return@LaunchedEffect
         if (!videoBetaEnabled || song.localUri != null || song.localPath != null ||
-            song.isAudioOnlyVideo || DesktopListenTogether.state.value.inParty) return@LaunchedEffect
+            song.isAudioOnlyVideo || phoneRemote.active ||
+            DesktopListenTogether.state.value.inParty) return@LaunchedEffect
         val cached = if (song.isVideo) YtMusicRepository.cachedAudioVersion(song.videoId)
             else YtMusicRepository.cachedVideoVersion(song.videoId)
         if (cached != null) return@LaunchedEffect
@@ -3851,104 +3852,190 @@ internal fun BitChordDesktopApp(
     }
     var manualVideoKeys by remember { mutableStateOf(emptySet<Any>()) }
     LaunchedEffect(selectedSong?.videoId, activeAccountId, activeProfileId, videoBetaEnabled) { mediaVersionJob?.cancel() }
+    suspend fun performMediaVersionSwitch(original: Song, manual: Boolean) {
+        val slot = liveQueue.index
+        val account = activeAccountId
+        val switchStarted = System.nanoTime()
+        try {
+            DesktopTrackLog.log(
+                "version switch: looking for ${if (original.isVideo) "audio" else "video"} version of '${original.title}' speaker=DESKTOP",
+            )
+            // Boxed so a lookup that answers "no counterpart" (null) is
+            // not mistaken for one that never answered (timeout): the
+            // two need different messages, and conflating them told the
+            // listener a fast refusal had timed out.
+            val lookup = withTimeoutOrNull(15_000L) {
+                withContext(Dispatchers.IO) {
+                    listOf(
+                        if (original.isVideo) YtMusicRepository.resolveAudio(original)
+                        else YtMusicRepository.resolveVideo(
+                            original,
+                            allowSameUploadFallback = manual,
+                        ),
+                    )
+                }
+            }
+            if (lookup == null) {
+                DesktopTrackLog.log("version switch: lookup timed out for '${original.title}'")
+                if (liveQueue.current === original) {
+                    DesktopPlayerHost.showMessage("Version lookup timed out; current playback continues")
+                }
+                return
+            }
+            val resolved = lookup.single()
+            if (liveQueue.index != slot || liveQueue.current !== original ||
+                activeAccountId != account || !DesktopVideoBeta.enabled.value || DesktopListenTogether.state.value.inParty) return
+            if (resolved == null || resolved.isVideo == original.isVideo) {
+                DesktopPlayerHost.showMessage("No matching version found")
+                return
+            }
+            val updated = liveQueue.withMediaVersion(original, resolved) ?: run {
+                DesktopPlayerHost.showMessage("No matching version found")
+                return
+            }
+            val replacement = updated.current ?: return
+            // A same-id switch is only a presentation change: the video
+            // upload's own stream keeps playing, now without video (or
+            // with it again). Reopening the decoder would risk an audible
+            // interruption for no benefit.
+            val changed = if (replacement.videoId == original.videoId) {
+                // Presentation-only switch: publish the chosen rendition on
+                // the engine clock too, or the video session (clocked by
+                // that state) never starts when the loaded row was the
+                // audio-only flag.
+                playbackEngine.updateCurrentSongPresentation(replacement)
+            } else withContext(Dispatchers.IO) {
+                // Only update the queue and history when the audio-thread
+                // handoff has succeeded. Keeping the existing session
+                // prevents an audible stop during the network lookup.
+                playbackEngine.switchVersion(original.videoId, replacement)
+            }
+            if (!changed) {
+                if (liveQueue.current === original) {
+                    DesktopPlayerHost.showMessage("Could not switch version during this transition")
+                }
+                return
+            }
+            DesktopTrackLog.log(
+                "version switch: done in ${(System.nanoTime() - switchStarted) / 1_000_000L}ms",
+            )
+            if (manual) {
+                val entryKey: Any = replacement.queueEntryId ?: replacement.videoId
+                manualVideoKeys = if (replacement.isVideo) {
+                    manualVideoKeys + entryKey
+                } else {
+                    manualVideoKeys - entryKey - original.videoId
+                }
+            }
+            // A manual Song/Video switch is a statement about what should
+            // follow, not only this track: switching to audio turns on
+            // music-only for the queue/autoplay, switching back to video
+            // turns it off again.
+            DesktopContentPreferences.updatePreferMusicOnly(original.isVideo)
+            DesktopTrackLog.log(
+                "version switch: preferMusicOnly=${original.isVideo} for following tracks",
+            )
+            if (replacement.isVideo) {
+                DesktopTrackLog.log("video session starting for '${replacement.title}' speaker=DESKTOP")
+            }
+            if (original.isVideo) DesktopMemoryOptimizer.onVideoEnded()
+            liveQueue = updated
+            selectedSong = replacement
+            history = history.map { if (it.videoId == original.videoId) replacement else it }.distinctBy { it.videoId }
+            saveQueue()
+            persistence.saveHistory(history)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { DesktopPlayerHost.showMessage("Could not load this version; current playback continues") }
+    }
+
     fun switchMediaVersion(manual: Boolean = true) {
         if (!videoBetaEnabled || mediaVersionJob?.isActive == true || DesktopListenTogether.state.value.inParty) return
         val original = liveQueue.current ?: return
-        val slot = liveQueue.index
-        val account = activeAccountId
-        mediaVersionJob = scope.launch {
-            mediaVersionSwitching = true
-            val switchStarted = System.nanoTime()
-            try {
+        val remote = PhoneConnectController.remote.value
+        when (videoSwitchRoute(manual = manual, remoteActive = remote.active)) {
+            VideoSwitchRoute.IGNORE_REMOTE_AUTO -> {
+                // A preference must never steal playback from the phone, and
+                // faking the switch on the mirrored row opened a video panel
+                // no local session could fill.
+                DesktopTrackLog.log("version switch: auto switch skipped while phone is speaker")
+                return
+            }
+            VideoSwitchRoute.LOCAL -> {
+                mediaVersionJob = scope.launch {
+                    mediaVersionSwitching = true
+                    try { performMediaVersionSwitch(original, manual) }
+                    finally { mediaVersionSwitching = false }
+                }
+            }
+            VideoSwitchRoute.TAKE_OVER_FIRST -> {
+                // Pressing Song/Video on the desktop means play that version
+                // HERE. Capture the desired rendition before the takeover:
+                // afterwards the loaded local row may already be it.
+                val desiredIsVideo = videoSwitchDesiredIsVideo(original.isVideo)
                 DesktopTrackLog.log(
-                    "version switch: looking for ${if (original.isVideo) "audio" else "video"} version of '${original.title}'",
+                    "version switch: ${if (desiredIsVideo) "video" else "audio"} requested " +
+                        "speaker=PHONE protocol=${if (remote.officialConnect) "official" else "cross-control"}; " +
+                        "taking playback to this computer",
                 )
-                // Boxed so a lookup that answers "no counterpart" (null) is
-                // not mistaken for one that never answered (timeout): the
-                // two need different messages, and conflating them told the
-                // listener a fast refusal had timed out.
-                val lookup = withTimeoutOrNull(15_000L) {
-                    withContext(Dispatchers.IO) {
-                        listOf(
-                            if (original.isVideo) YtMusicRepository.resolveAudio(original)
-                            else YtMusicRepository.resolveVideo(
-                                original,
-                                allowSameUploadFallback = manual,
-                            ),
-                        )
-                    }
+                mediaVersionJob = scope.launch {
+                    mediaVersionSwitching = true
+                    try {
+                        PhoneConnectController.selectLocalOutput()
+                        val landed = withTimeoutOrNull(VIDEO_SWITCH_TAKEOVER_TIMEOUT_MS) {
+                            while (PhoneConnectController.remote.value.active ||
+                                playbackEngine.state.value.song?.videoId != original.videoId
+                            ) {
+                                delay(100L)
+                            }
+                            true
+                        } == true
+                        if (!landed) {
+                            DesktopTrackLog.log("version switch: takeover from phone failed or timed out")
+                            DesktopPlayerHost.showMessage(
+                                "Could not take playback back from the phone; nothing changed",
+                            )
+                            return@launch
+                        }
+                        DesktopTrackLog.log("version switch: takeover succeeded speaker=DESKTOP")
+                        val current = liveQueue.current
+                        if (current == null || current.videoId != original.videoId) {
+                            DesktopTrackLog.log("version switch: takeover landed on a different track")
+                            DesktopPlayerHost.showMessage(
+                                "Playback moved here, but the track changed; switch again",
+                            )
+                            return@launch
+                        }
+                        if (videoSwitchAlreadyDesired(current.isVideo, desiredIsVideo)) {
+                            playbackEngine.updateCurrentSongPresentation(current)
+                            val entryKey: Any = current.queueEntryId ?: current.videoId
+                            manualVideoKeys = if (desiredIsVideo) {
+                                manualVideoKeys + entryKey
+                            } else {
+                                manualVideoKeys - entryKey - current.videoId
+                            }
+                            DesktopContentPreferences.updatePreferMusicOnly(!desiredIsVideo)
+                            if (desiredIsVideo) {
+                                DesktopTrackLog.log(
+                                    "video session starting for '${current.title}' speaker=DESKTOP",
+                                )
+                            } else {
+                                DesktopMemoryOptimizer.onVideoEnded()
+                            }
+                            return@launch
+                        }
+                        performMediaVersionSwitch(current, manual = true)
+                    } finally { mediaVersionSwitching = false }
                 }
-                if (lookup == null) {
-                    DesktopTrackLog.log("version switch: lookup timed out for '${original.title}'")
-                    if (liveQueue.current === original) {
-                        DesktopPlayerHost.showMessage("Version lookup timed out; current playback continues")
-                    }
-                    return@launch
-                }
-                val resolved = lookup.single()
-                if (liveQueue.index != slot || liveQueue.current !== original ||
-                    activeAccountId != account || !DesktopVideoBeta.enabled.value || DesktopListenTogether.state.value.inParty) return@launch
-                if (resolved == null || resolved.isVideo == original.isVideo) {
-                    DesktopPlayerHost.showMessage("No matching version found")
-                    return@launch
-                }
-                val updated = liveQueue.withMediaVersion(original, resolved) ?: run {
-                    DesktopPlayerHost.showMessage("No matching version found")
-                    return@launch
-                }
-                val replacement = updated.current ?: return@launch
-                // A same-id switch is only a presentation change: the video
-                // upload's own stream keeps playing, now without video (or
-                // with it again). Reopening the decoder would risk an audible
-                // interruption for no benefit.
-                val changed = replacement.videoId == original.videoId || withContext(Dispatchers.IO) {
-                    // Only update the queue and history when the audio-thread
-                    // handoff has succeeded. Keeping the existing session
-                    // prevents an audible stop during the network lookup.
-                    playbackEngine.switchVersion(original.videoId, replacement)
-                }
-                if (!changed) {
-                    if (liveQueue.current === original) {
-                        DesktopPlayerHost.showMessage("Could not switch version during this transition")
-                    }
-                    return@launch
-                }
-                DesktopTrackLog.log(
-                    "version switch: done in ${(System.nanoTime() - switchStarted) / 1_000_000L}ms",
-                )
-                if (manual) {
-                    val entryKey: Any = replacement.queueEntryId ?: replacement.videoId
-                    manualVideoKeys = if (replacement.isVideo) {
-                        manualVideoKeys + entryKey
-                    } else {
-                        manualVideoKeys - entryKey - original.videoId
-                    }
-                }
-                // A manual Song/Video switch is a statement about what should
-                // follow, not only this track: switching to audio turns on
-                // music-only for the queue/autoplay, switching back to video
-                // turns it off again.
-                DesktopContentPreferences.updatePreferMusicOnly(original.isVideo)
-                DesktopTrackLog.log(
-                    "version switch: preferMusicOnly=${original.isVideo} for following tracks",
-                )
-                if (original.isVideo) DesktopMemoryOptimizer.onVideoEnded()
-                liveQueue = updated
-                selectedSong = replacement
-                history = history.map { if (it.videoId == original.videoId) replacement else it }.distinctBy { it.videoId }
-                saveQueue()
-                persistence.saveHistory(history)
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { DesktopPlayerHost.showMessage("Could not load this version; current playback continues") }
-            finally { mediaVersionSwitching = false }
+            }
         }
     }
 
     // Convert playlist/queue video renditions to catalogue audio when the listener asks for music only,
     // while respecting manual video switches and videos played directly from Search.
-    LaunchedEffect(DesktopContentPreferences.preferMusicOnly, selectedSong?.videoId, selectedSong?.isVideo, activeAccountId, videoBetaEnabled, manualVideoKeys) {
+    LaunchedEffect(DesktopContentPreferences.preferMusicOnly, selectedSong?.videoId, selectedSong?.isVideo, activeAccountId, videoBetaEnabled, manualVideoKeys, phoneRemote.active) {
         val current = selectedSong ?: return@LaunchedEffect
         if (videoBetaEnabled &&
+            !phoneRemote.active &&
             !DesktopListenTogether.state.value.inParty &&
             shouldAutoPreferMusicAudio(current, DesktopContentPreferences.preferMusicOnly, manualVideoKeys)
         ) {
