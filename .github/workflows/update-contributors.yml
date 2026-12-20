@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   update-contributors:
+    # Disabled in this fork: upstream automation, not ours to run.
+    if: false
     runs-on: ubuntu-latest
 
     steps:

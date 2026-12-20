@@ -12,6 +12,8 @@ concurrency:
 
 jobs:
   test:
+    # Disabled in this fork: upstream automation, not ours to run.
+    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,6 +25,7 @@ jobs:
         working-directory: backend
 
   deploy:
+    if: false
     needs: test
     runs-on: ubuntu-latest
     steps:

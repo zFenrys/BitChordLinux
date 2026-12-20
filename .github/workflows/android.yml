@@ -7,6 +7,8 @@ on:
 
 jobs:
   build-prod-release:
+    # Disabled in this fork: upstream automation, not ours to run.
+    if: false
     runs-on: ubuntu-latest
 
     steps:
