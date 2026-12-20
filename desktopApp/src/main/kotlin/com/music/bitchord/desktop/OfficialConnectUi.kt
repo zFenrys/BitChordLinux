@@ -30,14 +30,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.bitchord.desktop.connect.OfficialConnectController
+import com.music.bitchord.desktop.connect.OfficialConnectSpeaker
 import com.music.bitchord.ui.cursor.Button
 import com.music.bitchord.ui.cursor.OutlinedButton
 import com.music.bitchord.ui.cursor.TextButton
 
 /**
- * Block 2 test surface for the official Connect protocol: scan on request,
- * pair with the six-digit code, resume a paired phone. No periodic scan;
- * the player bridge and the final toggle come in later blocks.
+ * Official Connect test surface: scan on request, pair with the six-digit
+ * code, resume a paired phone, and see who is speaker. The real remote
+ * control lives in the main player; no periodic scan or final toggle yet
+ * (Block 5).
  */
 @Composable
 internal fun OfficialConnectTestCard() {
@@ -87,6 +89,35 @@ internal fun OfficialConnectTestCard() {
             style = MaterialTheme.typography.bodySmall,
             color = DesktopSecondary,
         )
+
+        if (state.connected) {
+            val remote = state.remote
+            val speakerText = when (state.speaker) {
+                OfficialConnectSpeaker.PHONE ->
+                    "Playing on ${state.connectedPeerName ?: "phone"}" +
+                        (remote.state?.track?.title?.let { " — $it" } ?: "") +
+                        ". This computer is the remote: use the player controls."
+                OfficialConnectSpeaker.DESKTOP ->
+                    "Playing on this computer. ${state.connectedPeerName ?: "Phone"} is the remote."
+                OfficialConnectSpeaker.NONE ->
+                    "Connected to ${state.connectedPeerName ?: "phone"}. Nobody is playing yet."
+            }
+            Text(
+                speakerText,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = DesktopForeground,
+            )
+            if (state.speaker == OfficialConnectSpeaker.PHONE) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = PhoneConnectController::previous) { Text("Previous") }
+                    Button(onClick = PhoneConnectController::togglePlayPause) {
+                        Text(if (remote.state?.playing == true) "Pause" else "Play")
+                    }
+                    OutlinedButton(onClick = PhoneConnectController::next) { Text("Next") }
+                }
+            }
+        }
 
         state.pairing?.let { pairing ->
             if (pairingActive || pairing.status == "paired") {

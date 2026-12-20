@@ -51,12 +51,26 @@ data class OfficialConnectSnapshot(
     val pairing: OfficialConnectPairingUi? = null,
     val status: String = "Not scanned yet. Scan only runs when you ask.",
     val diagnostics: List<String> = emptyList(),
-)
+    val connectedPeerId: String? = null,
+    val connectedPeerName: String? = null,
+    val remote: OfficialConnectRemoteSnapshot = OfficialConnectRemoteSnapshot(),
+) {
+    val connected: Boolean get() = connectedPeerId != null
+    val speaker: OfficialConnectSpeaker get() = remote.speaker
+}
+
+/** Player bridge callbacks; implemented outside this package by the desktop UI layer. */
+interface OfficialConnectPlayerListener {
+    fun onOfficialSessionConnected(peer: Hello)
+    fun onOfficialSessionDisconnected(peer: Hello?)
+    fun onOfficialRemote(snapshot: OfficialConnectRemoteSnapshot)
+    fun onOfficialControl(control: Control)
+}
 
 /**
- * Block 2 controller: scan on request, pair, resume, observe the sealed
- * session. No periodic scan and no player bridge yet; those are Blocks 5
- * and 3 respectively, so a closed panel costs nothing.
+ * Official Connect controller: scan on request, pair, resume, then run the
+ * sealed session as a bidirectional remote (Block 3). No periodic scan yet;
+ * that and the final toggle are Block 5, so a closed panel costs nothing.
  */
 object OfficialConnectController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -75,6 +89,58 @@ object OfficialConnectController {
     private var link: OfficialConnectLink? = null
     private var linkJob: Job? = null
     private var candidatesById: Map<String, OfficialConnectFound> = emptyMap()
+    private val sessionLogic = OfficialConnectSessionLogic()
+    @Volatile private var playerListener: OfficialConnectPlayerListener? = null
+
+    fun setPlayerListener(listener: OfficialConnectPlayerListener?) {
+        playerListener = listener
+        val current = synchronized(lock) { link }
+        if (listener != null && current != null) {
+            listener.onOfficialSessionConnected(current.peer)
+            listener.onOfficialRemote(sessionLogic.snapshot)
+        }
+    }
+
+    /** Desktop UI -> phone. Suppressed unless the phone is the speaker. */
+    fun sendControl(control: Control) {
+        val current = synchronized(lock) { link } ?: return
+        if (!sessionLogic.canSendControl()) {
+            log("connect: control ${control.action} suppressed (phone is not speaker)")
+            return
+        }
+        scope.launch {
+            runCatching { current.send(control) }
+                .onSuccess { log("connect: sent control ${control.action} to ${current.peer.name}") }
+                .onFailure { log("connect: could not send control ${control.action}: ${it.message ?: it.javaClass.simpleName}") }
+        }
+    }
+
+    /** Desktop playback -> phone, throttled and speaker-gated by [sessionLogic]. */
+    fun publishLocal(state: State, queue: Queue?, force: Boolean = false) {
+        val current = synchronized(lock) { link } ?: return
+        val previousSpeaker = sessionLogic.snapshot.speaker
+        val messages = synchronized(sessionLogic) {
+            sessionLogic.publishLocal(state, queue, System.currentTimeMillis(), force)
+        }
+        val snapshot = sessionLogic.snapshot
+        if (messages.isNotEmpty() || snapshot.speaker != previousSpeaker) {
+            _state.update { it.copy(remote = snapshot) }
+        }
+        if (snapshot.speaker != previousSpeaker) {
+            playerListener?.onOfficialRemote(snapshot)
+        }
+        if (messages.isEmpty()) return
+        scope.launch {
+            for (message in messages) {
+                val sent = runCatching { current.send(message) }
+                if (sent.isFailure) {
+                    log("connect: could not publish ${message.javaClass.simpleName}: " +
+                        (sent.exceptionOrNull()?.message ?: "send failed"))
+                    break
+                }
+            }
+        }
+    }
 
     fun scan() {
         synchronized(lock) {
@@ -115,11 +181,23 @@ object OfficialConnectController {
             linkJob = null
             old
         }
-        current?.close("disconnected")
+        if (current != null) {
+            // Best effort: tell the phone the desktop is no longer speaker
+            // before the socket goes away. The close itself also clears it.
+            scope.launch {
+                runCatching { current.send(State(active = false, playing = false)) }
+                current.close("disconnected")
+            }
+            synchronized(sessionLogic) { sessionLogic.onDisconnected() }
+            playerListener?.onOfficialSessionDisconnected(current.peer)
+        }
         _state.update { snapshot ->
             snapshot.copy(
                 devices = snapshot.devices.map { it.copy(connected = false) },
                 status = "Disconnected. Scan again to reconnect a paired phone.",
+                connectedPeerId = null,
+                connectedPeerName = null,
+                remote = OfficialConnectRemoteSnapshot(),
             )
         }
         log("connect: disconnected by user")
@@ -383,7 +461,16 @@ object OfficialConnectController {
         }
         previous?.close("replaced")
         runCatching { store.updateAddress(session.peer.id, session.peer.name, found.host, found.port) }
+        val remote = synchronized(sessionLogic) { sessionLogic.onConnected(session.peer) }
         upsertDevice(found, session.peer, paired = true, connected = true)
+        _state.update {
+            it.copy(
+                connectedPeerId = session.peer.id,
+                connectedPeerName = session.peer.name,
+                remote = remote,
+            )
+        }
+        playerListener?.onOfficialSessionConnected(session.peer)
         val job = scope.launch {
             try {
                 session.run { message -> onSessionMessage(session.peer, message) }
@@ -402,12 +489,17 @@ object OfficialConnectController {
                     }
                 }
                 if (stillCurrent) {
+                    synchronized(sessionLogic) { sessionLogic.onDisconnected() }
+                    playerListener?.onOfficialSessionDisconnected(session.peer)
                     _state.update { snapshot ->
                         snapshot.copy(
                             devices = snapshot.devices.map {
                                 if (it.id == session.peer.id) it.copy(connected = false) else it
                             },
                             status = "Disconnected from ${session.peer.name}. Scan to reconnect.",
+                            connectedPeerId = null,
+                            connectedPeerName = null,
+                            remote = OfficialConnectRemoteSnapshot(),
                         )
                     }
                     log("connect: session with ${session.peer.name} closed (${session.closedReason ?: "closed"})")
@@ -420,17 +512,59 @@ object OfficialConnectController {
     }
 
     private fun onSessionMessage(peer: Hello, message: OfficialConnectMessage) {
-        val summary = when (message) {
-            is State -> "state active=${message.active} playing=${message.playing} " +
-                "track=${message.track?.title ?: "-"} position=${message.positionMs}ms"
-            is Queue -> "queue ${message.tracks.size} track(s), index=${message.index}"
-            is Ping -> "ping"
-            is Pong -> "pong"
-            is Ready -> "ready"
-            is DeviceInfo -> "device renamed to ${message.name}"
-            else -> message.javaClass.simpleName
+        when (message) {
+            is State -> {
+                val snapshot = synchronized(sessionLogic) {
+                    sessionLogic.onRemoteState(message, System.currentTimeMillis())
+                }
+                _state.update { it.copy(remote = snapshot) }
+                playerListener?.onOfficialRemote(snapshot)
+                log(
+                    "connect: ${peer.name}: state active=${message.active} playing=${message.playing} " +
+                        "track=${message.track?.title ?: "-"} position=${message.positionMs}ms " +
+                        "speaker=${snapshot.speaker}",
+                )
+            }
+            is Queue -> {
+                val snapshot = synchronized(sessionLogic) { sessionLogic.onRemoteQueue(message) }
+                _state.update { it.copy(remote = snapshot) }
+                playerListener?.onOfficialRemote(snapshot)
+                log("connect: ${peer.name}: queue ${message.tracks.size} track(s), index=${message.index}")
+            }
+            is Control -> {
+                val accepted = synchronized(sessionLogic) { sessionLogic.canApplyControl() }
+                if (accepted) {
+                    log("connect: ${peer.name}: control ${message.action}")
+                    playerListener?.onOfficialControl(message)
+                } else {
+                    log("connect: ${peer.name}: control ${message.action} ignored (phone is speaker)")
+                }
+            }
+            is Load -> log("connect: ${peer.name}: load/handoff ignored until Block 4")
+            is Release -> log("connect: ${peer.name}: release ignored until Block 4")
+            is DeviceInfo -> {
+                val snapshot = synchronized(sessionLogic) { sessionLogic.onPeerRenamed(message.name) }
+                _state.update {
+                    it.copy(
+                        connectedPeerName = message.name,
+                        remote = snapshot,
+                        devices = it.devices.map { device ->
+                            if (device.id == peer.id) device.copy(name = message.name) else device
+                        },
+                    )
+                }
+                log("connect: ${peer.name}: device renamed to ${message.name}")
+            }
+            is OfficialConnectError ->
+                log("connect: ${peer.name}: error ${message.code} ${message.message ?: ""}".trim())
+            is Ping -> log("connect: ${peer.name}: ping")
+            is Pong -> log("connect: ${peer.name}: pong")
+            is Ready -> log("connect: ${peer.name}: ready")
+            is Favorite -> log("connect: ${peer.name}: favorite ignored for now")
+            is AddonsRequest, is Addons -> log("connect: ${peer.name}: addons ignored for now")
+            is LyricsRequest, is LyricsAnswer -> log("connect: ${peer.name}: lyrics ignored for now")
+            else -> log("connect: ${peer.name}: ${message.javaClass.simpleName}")
         }
-        log("connect: ${peer.name}: $summary")
     }
 
     private fun upsertDevice(

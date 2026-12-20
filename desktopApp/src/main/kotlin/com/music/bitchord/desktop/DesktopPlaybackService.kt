@@ -341,7 +341,11 @@ internal class DesktopPlaybackService(
         adopt(song)
     }
 
-    fun shuffle(enabled: Boolean) = transport {
+    fun shuffle(enabled: Boolean, fromRemote: Boolean = false) = transport {
+        if (!fromRemote && PhoneConnectController.remote.value.active) {
+            shuffleState.value = enabled
+            return@transport PhoneConnectController.setShuffle(enabled)
+        }
         val cb = activeUi
         if (cb != null) cb.onShuffleChanged(enabled)
         else {
@@ -350,7 +354,16 @@ internal class DesktopPlaybackService(
         }
     }
 
-    fun loopStatus(status: String) {
+    fun loopStatus(status: String, fromRemote: Boolean = false) {
+        if (!fromRemote && PhoneConnectController.remote.value.active) {
+            repeatState.value = when (status) {
+                "Track" -> "ONE"
+                "Playlist" -> "ALL"
+                else -> "OFF"
+            }
+            PhoneConnectController.setRepeat(repeatState.value)
+            return
+        }
         val cb = activeUi
         if (cb != null) cb.onLoopStatusChanged(status)
         else {
@@ -374,7 +387,10 @@ internal class DesktopPlaybackService(
         }
     }
 
-    fun volume(value: Double) = transport {
+    fun volume(value: Double, fromRemote: Boolean = false) = transport {
+        if (!fromRemote && PhoneConnectController.remote.value.active) {
+            return@transport PhoneConnectController.setVolume(value.toFloat().coerceIn(0f, 1f))
+        }
         val cb = activeUi
         if (cb != null) cb.onVolumeChanged(value)
         else {
