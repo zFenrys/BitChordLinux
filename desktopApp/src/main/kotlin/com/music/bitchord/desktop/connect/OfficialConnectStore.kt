@@ -34,6 +34,10 @@ data class OfficialConnectPairedPhone(
 data class OfficialConnectStored(
     val deviceId: String? = null,
     val deviceName: String? = null,
+    /** Official Connect master toggle. Off means no discovery or new sessions. */
+    val enabled: Boolean = true,
+    /** How phones show this computer: laptop or desktop (Hello form factor). */
+    val deviceForm: String = "desktop",
     val phones: List<OfficialConnectPairedPhone> = emptyList(),
 )
 
@@ -69,20 +73,50 @@ class OfficialConnectStore(private val file: Path) {
 
     /** Loads the store, creating and persisting this computer's identity on first use. */
     fun ensureIdentity(): Pair<OfficialConnectStored, OfficialConnectOwnIdentity> = synchronized(lock) {
+        ensureIdentityLocked()
+    }
+
+    /**
+     * Persists Connect preferences without touching paired phones or keys.
+     * Null arguments keep the current value.
+     */
+    fun updatePreferences(
+        enabled: Boolean? = null,
+        deviceName: String? = null,
+        deviceForm: String? = null,
+    ): Pair<OfficialConnectStored, OfficialConnectOwnIdentity> = synchronized(lock) {
+        val (current, _) = ensureIdentityLocked()
+        val updated = current.copy(
+            enabled = enabled ?: current.enabled,
+            deviceName = deviceName?.trim()?.take(64)?.takeIf { it.isNotBlank() }
+                ?: current.deviceName,
+            deviceForm = deviceForm?.let(::normalizeForm) ?: normalizeForm(current.deviceForm),
+        )
+        if (updated != current) saveLocked(updated)
+        updated to ownIdentity(updated)
+    }
+
+    private fun ensureIdentityLocked(): Pair<OfficialConnectStored, OfficialConnectOwnIdentity> {
         val existing = peekLocked()
         val stored = if (existing?.deviceId.isNullOrBlank()) {
             (existing ?: OfficialConnectStored()).copy(
                 deviceId = OfficialConnectCrypto.randomId(),
-                deviceName = existing?.deviceName?.takeIf { it.isNotBlank() } ?: defaultDeviceName(),
+                deviceName = existing?.deviceName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: defaultDeviceName(),
+                deviceForm = normalizeForm(existing?.deviceForm),
             ).also(::saveLocked)
         } else {
             existing
         }
-        stored to OfficialConnectOwnIdentity(
-            id = stored.deviceId!!,
-            name = stored.deviceName?.takeIf { it.isNotBlank() } ?: defaultDeviceName(),
-        )
+        return stored to ownIdentity(stored)
     }
+
+    private fun ownIdentity(stored: OfficialConnectStored): OfficialConnectOwnIdentity =
+        OfficialConnectOwnIdentity(
+            id = stored.deviceId!!,
+            name = stored.deviceName?.trim()?.takeIf { it.isNotBlank() } ?: defaultDeviceName(),
+            form = normalizeForm(stored.deviceForm),
+        )
 
     fun phone(id: String): OfficialConnectPairedPhone? =
         peek()?.phones?.firstOrNull { it.id == id }
@@ -156,6 +190,9 @@ class OfficialConnectStore(private val file: Path) {
     }
 
     companion object {
+        fun normalizeForm(form: String?): String =
+            if (form?.trim()?.lowercase() == "laptop") "laptop" else "desktop"
+
         fun defaultDeviceName(): String {
             val hostname = runCatching { InetAddress.getLocalHost().hostName }.getOrNull()
                 ?.substringBefore('.')
