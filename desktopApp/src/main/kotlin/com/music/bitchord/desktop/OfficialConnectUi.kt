@@ -86,9 +86,9 @@ internal fun OfficialConnectPage() {
             OfficialConnectNetworkPhones(state)
             Text(
                 "A paired phone reconnects by itself, after a restart or a new IP address. " +
-                    "Its address is looked up again each time: by name on the network, " +
-                    "where it was last, and as the gateway when this computer is on its " +
-                    "hotspot or USB tether.",
+                    "With this page closed the computer only retries quietly, backing off " +
+                    "to once every five minutes; opening this page or the output menu " +
+                    "looks again at once. Turning Find Phones off stops all of it.",
                 modifier = Modifier.padding(horizontal = panelInset(24.dp)),
                 style = MaterialTheme.typography.bodySmall,
                 color = DesktopSecondary,
@@ -526,8 +526,10 @@ private fun OfficialConnectDiagnostics(
                 )
             }
             Text(
-                "Pairing keys are stored in official-connect.json with 600 permissions, " +
-                    "not in KWallet yet.",
+                state.keyCustody.ifBlank {
+                    "Pairing keys go to KWallet/Secret Service when available, " +
+                        "otherwise to official-connect.json with 600 permissions."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = DesktopSecondary,
             )

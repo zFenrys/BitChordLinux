@@ -21,13 +21,22 @@ data class OfficialConnectPairedPhone(
     val name: String,
     val platform: String = "android",
     val form: String = "phone",
-    /** Base64 pairing key. This file is the secret: keep its permissions at 600. */
-    val key: String,
+    /**
+     * Base64 pairing key, only when it lives in the file fallback.
+     * Empty when [keyInVault] is true: the key is in Secret Service /
+     * KWallet and is resolved by [OfficialConnectStore.phone].
+     */
+    val key: String = "",
+    /** True when the pairing key is held by the platform secret store. */
+    val keyInVault: Boolean = false,
     val pairedAt: Long = 0L,
     val host: String? = null,
     val port: Int? = null,
 ) {
-    fun keyBytes(): ByteArray = Base64.getDecoder().decode(key)
+    fun keyBytes(): ByteArray {
+        require(key.isNotBlank()) { "pairing key is not available (secret store locked or missing)" }
+        return Base64.getDecoder().decode(key)
+    }
 }
 
 @Serializable
@@ -50,14 +59,39 @@ data class OfficialConnectOwnIdentity(
 )
 
 /**
+ * Where pairing keys are kept when the platform has a real secret store.
+ * Implemented outside this package over Secret Service / KWallet (D-Bus);
+ * every call may fail or be unavailable, and the store then falls back to
+ * the 600-permissions file without losing the pairing.
+ */
+interface OfficialConnectKeyVault {
+    /** Base64 pairing key for [phoneId], or null when absent/unavailable. */
+    fun get(phoneId: String): String?
+
+    /** Stores [keyBase64] for [phoneId]; true only when it was accepted. */
+    fun put(phoneId: String, keyBase64: String): Boolean
+
+    /** Removes the key for [phoneId]; true when nothing is left behind. */
+    fun remove(phoneId: String): Boolean
+}
+
+/**
  * Local store for this computer's Connect identity and paired phones.
  *
- * Limit, declared: on Linux the pairing keys live in this JSON file protected
- * only by filesystem permissions (directory 700, file 600 where POSIX
- * permissions are supported), not by KWallet/Secret Service. Anyone who can
- * read the file as this user can impersonate this computer to a paired phone.
+ * Pairing keys go to the platform secret store (Secret Service / KWallet
+ * via [vault]) whenever it accepts them, verified by reading them back;
+ * the JSON file then holds no key at all. Existing file keys are migrated
+ * once, on first load after the upgrade, and only removed from the file
+ * after the vault copy verifies. When no secret store is available the
+ * key stays in this file, protected by permissions (directory 700, file
+ * 600 where POSIX permissions are supported): anyone who can read the
+ * file as this user can impersonate this computer to a paired phone.
+ * Keys are never logged.
  */
-class OfficialConnectStore(private val file: Path) {
+class OfficialConnectStore(
+    private val file: Path,
+    private val vault: OfficialConnectKeyVault? = null,
+) {
     private val lock = Any()
     private val json = Json {
         ignoreUnknownKeys = true
@@ -85,7 +119,9 @@ class OfficialConnectStore(private val file: Path) {
         deviceName: String? = null,
         deviceForm: String? = null,
     ): Pair<OfficialConnectStored, OfficialConnectOwnIdentity> = synchronized(lock) {
-        val (current, _) = ensureIdentityLocked()
+        // Saving a preference (including turning Connect off) must never
+        // prompt for the wallet: key migration waits for actual use.
+        val (current, _) = ensureIdentityLocked(migrateKeys = false)
         val updated = current.copy(
             enabled = enabled ?: current.enabled,
             deviceName = deviceName?.trim()?.take(64)?.takeIf { it.isNotBlank() }
@@ -96,9 +132,11 @@ class OfficialConnectStore(private val file: Path) {
         updated to ownIdentity(updated)
     }
 
-    private fun ensureIdentityLocked(): Pair<OfficialConnectStored, OfficialConnectOwnIdentity> {
+    private fun ensureIdentityLocked(
+        migrateKeys: Boolean = true,
+    ): Pair<OfficialConnectStored, OfficialConnectOwnIdentity> {
         val existing = peekLocked()
-        val stored = if (existing?.deviceId.isNullOrBlank()) {
+        val base = if (existing?.deviceId.isNullOrBlank()) {
             (existing ?: OfficialConnectStored()).copy(
                 deviceId = OfficialConnectCrypto.randomId(),
                 deviceName = existing?.deviceName?.trim()?.takeIf { it.isNotBlank() }
@@ -108,7 +146,52 @@ class OfficialConnectStore(private val file: Path) {
         } else {
             existing
         }
+        val stored = if (migrateKeys) migrateKeysLocked(base) else base
         return stored to ownIdentity(stored)
+    }
+
+    /**
+     * One-time move of file-held pairing keys into the secret store.
+     * A key leaves the file only after the vault copy reads back equal;
+     * any failure keeps the file copy, so a pairing is never lost to a
+     * locked or absent wallet. Already-migrated phones are untouched.
+     */
+    private fun migrateKeysLocked(stored: OfficialConnectStored): OfficialConnectStored {
+        val vault = vault ?: return stored
+        if (stored.phones.none { it.key.isNotBlank() }) return stored
+        var changed = false
+        val phones = stored.phones.map { phone ->
+            if (phone.key.isBlank()) {
+                phone
+            } else if (vaultPutVerified(vault, phone.id, phone.key)) {
+                changed = true
+                phone.copy(key = "", keyInVault = true)
+            } else {
+                phone
+            }
+        }
+        if (!changed) return stored
+        val updated = stored.copy(phones = phones)
+        saveLocked(updated)
+        return updated
+    }
+
+    private fun vaultPutVerified(vault: OfficialConnectKeyVault, phoneId: String, key: String): Boolean =
+        runCatching { vault.put(phoneId, key) && vault.get(phoneId) == key }.getOrDefault(false)
+
+    /** Human-readable custody for diagnostics; never includes a key. */
+    fun custodyDescription(stored: OfficialConnectStored? = peek()): String = when {
+        stored == null || stored.phones.isEmpty() ->
+            "No paired phone yet. Pairing keys go to KWallet/Secret Service when available, " +
+                "otherwise to official-connect.json with 600 permissions."
+        stored.phones.all { it.keyInVault && it.key.isBlank() } ->
+            "Pairing keys are stored in KWallet/Secret Service, not in official-connect.json."
+        stored.phones.any { it.keyInVault } ->
+            "Some pairing keys are in KWallet/Secret Service; the rest are in " +
+                "official-connect.json with 600 permissions (secret store unavailable for them)."
+        else ->
+            "Pairing keys are stored in official-connect.json with 600 permissions " +
+                "(KWallet/Secret Service was unavailable)."
     }
 
     private fun ownIdentity(stored: OfficialConnectStored): OfficialConnectOwnIdentity =
@@ -118,13 +201,45 @@ class OfficialConnectStore(private val file: Path) {
             form = normalizeForm(stored.deviceForm),
         )
 
-    fun phone(id: String): OfficialConnectPairedPhone? =
-        peek()?.phones?.firstOrNull { it.id == id }
+    /**
+     * The paired phone with its pairing key resolved: from the file when
+     * it still lives there (migrating it to the vault on the way), from
+     * the vault when it was migrated. A blank key means the secret store
+     * could not provide it right now; the pairing itself is kept.
+     */
+    fun phone(id: String): OfficialConnectPairedPhone? = synchronized(lock) {
+        val stored = peekLocked() ?: return@synchronized null
+        val phone = stored.phones.firstOrNull { it.id == id } ?: return@synchronized null
+        when {
+            phone.key.isNotBlank() -> {
+                migrateKeysLocked(stored)
+                val migrated = peekLocked()?.phones?.firstOrNull { it.id == id }
+                if (migrated?.keyInVault == true) {
+                    migrated.copy(key = phone.key)
+                } else {
+                    phone
+                }
+            }
+            phone.keyInVault -> phone.copy(
+                key = vault?.let { runCatching { it.get(id) }.getOrNull() }.orEmpty(),
+            )
+            else -> phone
+        }
+    }
 
     fun savePaired(phone: OfficialConnectPairedPhone): OfficialConnectStored = synchronized(lock) {
         val current = peekLocked() ?: OfficialConnectStored()
+        // Vault first, verified; the file only ever holds the key when
+        // the secret store refused or is absent.
+        val storedPhone = if (phone.key.isNotBlank() && vault != null &&
+            vaultPutVerified(vault, phone.id, phone.key)
+        ) {
+            phone.copy(key = "", keyInVault = true)
+        } else {
+            phone.copy(keyInVault = false)
+        }
         val updated = current.copy(
-            phones = current.phones.filter { it.id != phone.id } + phone,
+            phones = current.phones.filter { it.id != phone.id } + storedPhone,
         )
         saveLocked(updated)
         updated
@@ -145,6 +260,11 @@ class OfficialConnectStore(private val file: Path) {
 
     fun forget(id: String): OfficialConnectStored? = synchronized(lock) {
         val current = peekLocked() ?: return null
+        // Best effort in the vault too: a forgotten phone must not leave
+        // its key behind. If the wallet is locked the entry can remain
+        // there, unreachable without this pairing, and is overwritten if
+        // the same phone ever pairs again.
+        vault?.let { runCatching { it.remove(id) } }
         val updated = current.copy(phones = current.phones.filter { it.id != id })
         saveLocked(updated)
         updated

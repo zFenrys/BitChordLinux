@@ -94,12 +94,15 @@ fun officialLoadFrom(state: State?, queue: Queue?): Load? {
  * [Release]) or the session ends. Ending the session never stops local
  * playback: ownership is session state, not a playback command.
  *
- * Position-only local updates are throttled; every meaningful change
- * (track, play/pause, seek-sized position jump, volume, repeat, shuffle,
- * buffering, ended, queue) is published immediately.
+ * Position-only local updates are throttled to one frame per second
+ * (see [OfficialConnectIdlePolicy]); every meaningful change (track,
+ * play/pause, seek, volume, repeat, shuffle, buffering, ended, queue)
+ * is published immediately. Float jitter and same-track metadata
+ * refreshes do not count as meaningful, so the 250ms publish loop in
+ * the bridge cannot turn into four wire frames per second.
  */
 class OfficialConnectSessionLogic(
-    private val positionPublishIntervalMs: Long = 1_000L,
+    private val positionPublishIntervalMs: Long = OfficialConnectIdlePolicy.POSITION_PUBLISH_INTERVAL_MS,
 ) {
     private var peerId: String? = null
     private var peerName: String? = null
@@ -323,7 +326,11 @@ class OfficialConnectSessionLogic(
         inactivePublishedForPhoneSpeaker = false
 
         val meaningful = force || lastPublishedState == null ||
-            meaningfulStateChange(lastPublishedState!!, normalized)
+            OfficialConnectIdlePolicy.isMeaningfulStateChange(
+                lastPublishedState!!,
+                normalized,
+                nowMs - lastPublishedAtMs,
+            )
         val positionDue = normalized.playing &&
             nowMs - lastPublishedAtMs >= positionPublishIntervalMs
         val queueChanged = queue != null && queue != lastPublishedQueue
@@ -368,16 +375,7 @@ class OfficialConnectSessionLogic(
         }
     }
 
-    private fun meaningfulStateChange(previous: State, next: State): Boolean {
-        if (previous.copy(positionMs = next.positionMs) != next) return true
-        // A seek is a position jump the phone cannot extrapolate; ordinary
-        // playback advance inside the throttle window is not.
-        val drift = kotlin.math.abs(next.positionMs - previous.positionMs)
-        return drift > SEEK_JUMP_MS
-    }
-
     private companion object {
-        const val SEEK_JUMP_MS = 2_500L
         const val FIRST_STATE_GRACE_MS = 1_500L
     }
 }
