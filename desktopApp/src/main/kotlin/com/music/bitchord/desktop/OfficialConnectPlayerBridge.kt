@@ -110,6 +110,7 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
         OfficialConnectController.setPlayerListener(null)
         PhoneConnectController.setOfficialControlHandler(null)
         PhoneConnectController.clearOfficialRemote()
+        DesktopConnectHost.setSuppressedByOfficial(false)
         restoreStash()
         lastSpeaker = OfficialConnectSpeaker.NONE
         lastAdoptedUpcomingIds = null
@@ -118,6 +119,7 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
     }
 
     override fun onOfficialSessionConnected(peer: Hello) {
+        DesktopConnectHost.setSuppressedByOfficial(true)
         scope.launch {
             DesktopTrackLog.log("connect: player bridge attached to ${peer.name}")
             publishLocal(force = true)
@@ -125,6 +127,7 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
     }
 
     override fun onOfficialSessionDisconnected(peer: Hello?) {
+        DesktopConnectHost.setSuppressedByOfficial(false)
         scope.launch {
             PhoneConnectController.clearOfficialRemote()
             if (lastSpeaker == OfficialConnectSpeaker.DESKTOP) {
