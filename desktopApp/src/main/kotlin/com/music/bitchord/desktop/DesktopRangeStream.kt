@@ -55,7 +55,7 @@ internal class DesktopRangeStream(
     private var prefetchFuture: CompletableFuture<RangeResponse?>? = null
     private val rangeClient: OkHttpClient by lazy {
         Http.client.newBuilder()
-            .callTimeout(requestTimeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(requestTimeoutMs * 3, TimeUnit.MILLISECONDS)
             .build()
     }
     private val uri = URI.create(url)
@@ -188,22 +188,28 @@ internal class DesktopRangeStream(
     }
 
     private fun fetchRange(request: Request): RangeResponse? {
-        repeat(2) { attempt ->
+        // googlevideo sometimes throttles one rendition's range bodies
+        // hard enough that a 512 KiB window misses the base timeout twice
+        // (the same track plays fine on the phone, which gets a different
+        // client/format). Escalate the wait on the last attempt instead of
+        // failing the track: a slow start beats no start.
+        repeat(3) { attempt ->
             if (cancelled() || Thread.currentThread().isInterrupted) return null
             val callFuture = enqueueRange(request)
             try {
-                val response = callFuture.get(requestTimeoutMs, TimeUnit.MILLISECONDS)
-                if (attempt == 1 || response.statusCode !in 502..504) return response
+                val waitMs = requestTimeoutMs * (attempt + 1)
+                val response = callFuture.get(waitMs, TimeUnit.MILLISECONDS)
+                if (attempt >= 1 || response.statusCode !in 502..504) return response
             } catch (_: InterruptedException) {
                 callFuture.cancel(true)
                 Thread.currentThread().interrupt()
                 return null
             } catch (_: TimeoutException) {
                 callFuture.cancel(true)
-                if (attempt == 1) failure = SocketTimeoutException("Audio range body timed out")
+                if (attempt == 2) failure = SocketTimeoutException("Audio range body timed out")
             } catch (e: ExecutionException) {
                 if (unsupportedRange) return null
-                if (attempt == 1) failure = IOException("Audio range request failed", e.cause)
+                if (attempt == 2) failure = IOException("Audio range request failed", e.cause)
             }
         }
         return null
