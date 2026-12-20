@@ -76,7 +76,9 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
     var pinFeedback by remember { mutableStateOf<String?>(null) }
     var copiedNotice by remember { mutableStateOf<String?>(null) }
     var showDiagDetails by remember { mutableStateOf(phoneConnect.error != null || diagResult?.firewall?.repairSupported == true) }
-    LaunchedEffect(showDiagDetails) { if (showDiagDetails) scrollState.animateScrollTo(scrollState.maxValue) }
+    // No auto-scroll to diagnostics on open: the page must start at the top,
+    // where the Official Connect card sits, even when an old Cross Control
+    // error has pre-expanded the diagnostics section below.
     var dismissedFwOutcome by remember { mutableStateOf<FirewallOutcome?>(null) }
 
     DisposableEffect(enabled) {
