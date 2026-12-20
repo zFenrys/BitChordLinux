@@ -15,9 +15,12 @@ import com.music.bitchord.desktop.connect.OfficialConnectPlayerListener
 import com.music.bitchord.desktop.connect.OfficialConnectRemoteSnapshot
 import com.music.bitchord.desktop.connect.OfficialConnectRepeat
 import com.music.bitchord.desktop.connect.OfficialConnectSpeaker
+import com.music.bitchord.desktop.connect.Load
 import com.music.bitchord.desktop.connect.OfficialConnectTrack
 import com.music.bitchord.desktop.connect.Queue
+import com.music.bitchord.desktop.connect.Release
 import com.music.bitchord.desktop.connect.State
+import com.music.bitchord.desktop.connect.officialConnectLoadFrom
 import com.music.bitchord.desktop.connect.officialConnectQueueWindow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,8 +50,12 @@ import kotlinx.coroutines.withContext
  *   volume/shuffle/repeat/jump), exactly like the Cross Control delegate
  *   in DesktopConnectHost.ServiceDelegate.
  *
- * Load/Release handoff is Block 4: starting a brand-new queue on the other
- * device is deliberately not done here.
+ * Block 4 handoff: a [Load] from the phone (this computer selected as the
+ * output there) loads that queue into [DesktopPlaybackService] and plays
+ * it here, so the phone is only a remote and closing its app cannot stop
+ * the music. A [Release] is the phone explicitly taking playback back:
+ * local audio pauses and the phone becomes speaker again. A session drop
+ * while the desktop is speaker changes nothing locally.
  */
 internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Swing)
@@ -57,6 +64,7 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
     private var lastSpeaker: OfficialConnectSpeaker = OfficialConnectSpeaker.NONE
     private var stash: LocalStash? = null
     private var conflictLogged: Boolean = false
+    private var lastAdoptedUpcomingIds: List<String>? = null
 
     private data class LocalStash(
         val queue: DesktopQueue,
@@ -67,6 +75,9 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
         this.service = service
         PhoneConnectController.setOfficialControlHandler(OfficialConnectController::sendControl)
         OfficialConnectController.setPlayerListener(this)
+        // So this computer appears as a selectable output on the phone
+        // without first opening the Connect page.
+        OfficialConnectController.ensureConnected()
         publishJob?.cancel()
         publishJob = scope.launch {
             OfficialConnectController.state
@@ -107,7 +118,18 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
     override fun onOfficialSessionDisconnected(peer: Hello?) {
         scope.launch {
             PhoneConnectController.clearOfficialRemote()
-            restoreStash()
+            if (lastSpeaker == OfficialConnectSpeaker.DESKTOP) {
+                // The phone was only the remote: closing its app or losing
+                // the session must not stop the music playing here. The
+                // loaded queue simply becomes an ordinary desktop queue.
+                stash = null
+                DesktopTrackLog.log(
+                    "connect: session ended; this computer keeps playing " +
+                        "(phone was only the remote)",
+                )
+            } else {
+                restoreStash()
+            }
             lastSpeaker = OfficialConnectSpeaker.NONE
             conflictLogged = false
             DesktopTrackLog.log("connect: player bridge detached${peer?.let { " from ${it.name}" } ?: ""}")
@@ -122,10 +144,225 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
         scope.launch { applyControl(control) }
     }
 
+    override fun onOfficialLoad(load: Load) {
+        scope.launch { applyLoad(load) }
+    }
+
+    override fun onOfficialRelease(release: Release) {
+        scope.launch { applyRelease(release) }
+    }
+
+    /**
+     * Phone selected this computer as output: it becomes the engine.
+     * Reuses the same remote-queue loading Cross Control already uses, so
+     * queue, position, repeat and shuffle land exactly like a local start.
+     */
+    private fun applyLoad(load: Load) {
+        val service = service ?: return
+        val cross = PhoneConnectController.remote.value
+        if (cross.active && !cross.officialConnect) {
+            DesktopTrackLog.log("connect: load ignored; Cross Control owns the player")
+            return
+        }
+        if (DesktopListenTogether.state.value.controlsLocked) {
+            DesktopTrackLog.log("connect: load ignored; Listen Together controls are locked")
+            return
+        }
+        val tracks = load.tracks.filter { it.id.isNotBlank() }
+        if (tracks.isEmpty()) {
+            DesktopTrackLog.log("connect: load ignored; no playable tracks")
+            return
+        }
+        // Keep the desktop's own queue underneath: if the phone later
+        // takes playback back and then disconnects, it is restored.
+        // While the phone was speaker the stash already holds it.
+        if (lastSpeaker != OfficialConnectSpeaker.PHONE) stashLocal()
+        PhoneConnectController.clearOfficialRemote()
+        lastSpeaker = OfficialConnectSpeaker.DESKTOP
+        conflictLogged = false
+        val index = load.index.coerceIn(tracks.indices)
+        service.loadRemoteQueue(
+            tracks = tracks.map { it.toConnectTrack() },
+            index = index,
+            positionMs = load.positionMs.coerceAtLeast(0L),
+            play = load.playing,
+            repeatMode = when (OfficialConnectRepeat.normalize(load.repeat)) {
+                OfficialConnectRepeat.ALL -> ConnectProtocol.REPEAT_ALL
+                OfficialConnectRepeat.ONE -> ConnectProtocol.REPEAT_ONE
+                else -> ConnectProtocol.REPEAT_OFF
+            },
+        )
+        // No shuffle toggle here: the handed-over queue order already
+        // reflects the phone's shuffle, and toggling would reorder it.
+        DesktopTrackLog.log(
+            "connect: handoff loaded ${tracks.size} track(s), index=$index, " +
+                "playing=${load.playing}; this computer is the speaker",
+        )
+        // Publish queue/state at once so the phone shows this computer as
+        // the playing output instead of waiting for the next tick.
+        scope.launch {
+            delay(120L)
+            publishLocal(force = true)
+        }
+    }
+
+    /** Phone explicitly took playback back: stop being the speaker. */
+    private fun applyRelease(release: Release) {
+        val service = service ?: return
+        lastSpeaker = OfficialConnectSpeaker.PHONE
+        if (release.stop) {
+            // Direct engine pause, because service.pause() would route to
+            // the phone once its remote state is mirrored again.
+            service.engine.pause()
+        }
+        DesktopTrackLog.log(
+            "connect: release received (stop=${release.stop}); phone is speaker again",
+        )
+        // One inactive state clears this computer on the phone promptly.
+        scope.launch {
+            delay(120L)
+            publishLocal(force = true)
+        }
+    }
+
+    /**
+     * Desktop output menu: play on the phone. Hands the current queue,
+     * position, repeat and shuffle over with Load; the phone becomes
+     * speaker and this computer its remote.
+     */
+    fun passToPhone(): Boolean {
+        val service = service ?: return false
+        val snapshot = OfficialConnectController.state.value
+        if (!snapshot.connected) return false
+        if (snapshot.speaker == OfficialConnectSpeaker.PHONE) return true
+        val (state, queue) = localSnapshot(service)
+        val load = officialConnectLoadFrom(state, queue) ?: run {
+            DesktopTrackLog.log("connect: cannot pass to phone; nothing portable is loaded")
+            return false
+        }
+        // Pause first: publishing a still-playing local state after the
+        // handoff would claim the speaker role straight back.
+        service.engine.pause()
+        stashLocal()
+        val sent = OfficialConnectController.sendLoad(load)
+        if (sent) {
+            lastSpeaker = OfficialConnectSpeaker.PHONE
+            DesktopTrackLog.log("connect: playback handed to ${snapshot.connectedPeerName ?: "phone"}")
+        }
+        return sent
+    }
+
+    /**
+     * Desktop output menu: play here. Takes playback back from the phone
+     * at its current place (Release, then load locally), so closing the
+     * phone app afterwards cannot stop the music.
+     */
+    fun takeBackHere(): Boolean {
+        val service = service ?: return false
+        val snapshot = OfficialConnectController.state.value
+        if (!snapshot.connected) return false
+        if (snapshot.speaker == OfficialConnectSpeaker.DESKTOP) return true
+        val remote = snapshot.remote
+        val remoteState = remote.state
+        val load = if (remoteState != null) {
+            val estimated = if (remoteState.playing && !remoteState.buffering &&
+                remote.stateReceivedAtMs > 0L
+            ) {
+                val elapsed = (System.currentTimeMillis() - remote.stateReceivedAtMs)
+                    .coerceAtLeast(0L)
+                val at = remoteState.positionMs + (elapsed * remoteState.rate).toLong()
+                if (remoteState.durationMs > 0L) at.coerceAtMost(remoteState.durationMs) else at
+            } else {
+                remoteState.positionMs
+            }
+            officialConnectLoadFrom(remoteState.copy(positionMs = estimated), remote.queue)
+        } else {
+            null
+        }
+        if (!OfficialConnectController.sendRelease()) return false
+        PhoneConnectController.clearOfficialRemote()
+        lastSpeaker = OfficialConnectSpeaker.DESKTOP
+        if (load != null) {
+            applyLoad(load)
+        } else {
+            restoreStash()
+            service.play()
+            scope.launch {
+                delay(120L)
+                publishLocal(force = true)
+            }
+        }
+        DesktopTrackLog.log("connect: playback taken back to this computer")
+        return true
+    }
+
+    /**
+     * A brand-new queue picked on the desktop while the phone is speaker
+     * plays on the phone: that is a Load, not a jump inside its queue.
+     */
+    fun loadQueueOnPhone(
+        tracks: List<ConnectTrack>,
+        index: Int,
+        positionMs: Long,
+        play: Boolean,
+    ): Boolean {
+        if (!OfficialConnectController.state.value.connected) return false
+        val officialTracks = tracks.map {
+            OfficialConnectTrack(
+                id = it.videoId,
+                title = it.title,
+                artist = it.artist,
+                album = it.albumName,
+                durationMs = it.durationMs,
+                thumbnail = it.thumbnailUrl,
+                video = it.isVideo,
+            )
+        }
+        val load = Load(
+            tracks = officialTracks,
+            index = index,
+            positionMs = positionMs.coerceAtLeast(0L),
+            playing = play,
+            repeat = when (service?.repeatState?.value?.uppercase()) {
+                "ALL" -> OfficialConnectRepeat.ALL
+                "ONE" -> OfficialConnectRepeat.ONE
+                else -> OfficialConnectRepeat.OFF
+            },
+            shuffle = service?.shuffleState?.value ?: false,
+        )
+        return OfficialConnectController.sendLoad(load)
+    }
+
     private fun applyRemote(snapshot: OfficialConnectRemoteSnapshot) {
         val previousSpeaker = lastSpeaker
         lastSpeaker = snapshot.speaker
         val state = snapshot.state
+
+        if (snapshot.speaker == OfficialConnectSpeaker.DESKTOP) {
+            // Desktop is speaker, phone is remote: a Queue from the phone
+            // is an edit to what plays next (shuffle, queue changes made
+            // there). Adopt the upcoming part; identical queues are a
+            // no-op in withPartyUpcoming, so the two never ping-pong.
+            val queue = snapshot.queue
+            val currentId = service?.engine?.state?.value?.song?.videoId
+            if (queue != null && currentId != null &&
+                queue.tracks.getOrNull(queue.index)?.id == currentId
+            ) {
+                val upcomingIds = queue.tracks.drop(queue.index + 1).map { it.id }
+                if (upcomingIds != lastAdoptedUpcomingIds) {
+                    lastAdoptedUpcomingIds = upcomingIds
+                    service?.updateRemoteUpcoming(
+                        queue.tracks.drop(queue.index + 1).map { it.toConnectTrack() },
+                    )
+                }
+            }
+            if (previousSpeaker == OfficialConnectSpeaker.PHONE) {
+                PhoneConnectController.clearOfficialRemote()
+                restoreStash()
+                DesktopTrackLog.log("connect: phone is no longer speaker; desktop player restored")
+            }
+            return
+        }
 
         if (snapshot.speaker != OfficialConnectSpeaker.PHONE || state?.active != true || state.track == null) {
             if (previousSpeaker == OfficialConnectSpeaker.PHONE) {

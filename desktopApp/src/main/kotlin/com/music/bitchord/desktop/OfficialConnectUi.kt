@@ -318,6 +318,19 @@ private fun OfficialConnectPairedPhoneRow(
         online = connected || available,
     ) {
         if (connected) {
+            when (state.speaker) {
+                OfficialConnectSpeaker.PHONE -> Button(
+                    onClick = { OfficialConnectPlayerBridge.takeBackHere() },
+                ) {
+                    Text("Play here")
+                }
+                OfficialConnectSpeaker.DESKTOP -> OutlinedButton(
+                    onClick = { OfficialConnectPlayerBridge.passToPhone() },
+                ) {
+                    Text("Play on phone")
+                }
+                OfficialConnectSpeaker.NONE -> Unit
+            }
             OutlinedButton(onClick = OfficialConnectController::disconnect) {
                 Text("Disconnect")
             }
