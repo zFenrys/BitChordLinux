@@ -199,8 +199,6 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
             (!load.playing || loadTrackId == engineState.song?.videoId)
         ) {
             lastSpeaker = OfficialConnectSpeaker.DESKTOP
-            defaultTakeoverAttempted = true
-            explicitPhoneChoice = false
             DesktopTrackLog.log(
                 "connect: phone attached as controller; desktop keeps playing " +
                     "'${engineState.song?.title}' uninterrupted",
