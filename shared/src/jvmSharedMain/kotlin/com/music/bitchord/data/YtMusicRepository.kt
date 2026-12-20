@@ -501,7 +501,7 @@ object YtMusicRepository {
      * This is the inverse of [resolveAudio] - it finds the music video
      * for a catalogue track. Returns null when no video version is found.
      */
-    suspend fun resolveVideo(song: Song, allowSameUploadFallback: Boolean = false): Song? {
+    suspend fun resolveVideo(song: Song): Song? {
         if (song.isVideo) return null
         if (song.isAudioOnlyVideo) {
             return song.copy(isVideo = true, isVideoOrigin = true, isAudioOnlyVideo = false)
@@ -533,18 +533,6 @@ object YtMusicRepository {
                 if (match.videoId != song.videoId) cacheVersionPair(match, song)
                 return match.copy(isVideo = true, isVideoOrigin = true, isAudioOnlyVideo = false)
             }
-        }
-        if (allowSameUploadFallback) {
-            // The listener explicitly asked for video and YouTube offered no
-            // counterpart the matcher can prove. Every catalogue upload still
-            // carries a video stream of its own (the art track at worst, a
-            // real picture on the many uploads that are videos filed as
-            // songs), so present this same upload as video instead of
-            // refusing the switch outright — the mirror of resolveAudio's
-            // audio-only fallback. Not cached as a counterpart: a later
-            // lookup may still find the real music video.
-            Log.w(TAG, "video switch: no counterpart for '${song.title}' by '${song.artist}'; showing this upload's own video stream")
-            return song.copy(isVideo = true, isVideoOrigin = true, isAudioOnlyVideo = false)
         }
         Log.w(TAG, "video switch: no video match for '${song.title}' by '${song.artist}'")
         return null

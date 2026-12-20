@@ -3857,10 +3857,7 @@ internal fun BitChordDesktopApp(
                 withContext(Dispatchers.IO) {
                     listOf(
                         if (original.isVideo) YtMusicRepository.resolveAudio(original)
-                        else YtMusicRepository.resolveVideo(
-                            original,
-                            allowSameUploadFallback = manual,
-                        ),
+                        else YtMusicRepository.resolveVideo(original),
                     )
                 }
             }
