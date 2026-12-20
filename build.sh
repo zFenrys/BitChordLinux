@@ -104,7 +104,7 @@ chmod +x gradlew
 rm -rf dist desktopApp/build/compose/binaries/main/rpm
 mkdir -p dist
 
-./gradlew :desktopApp:packageRpm :desktopApp:createDistributable \
+BITCHORD_DESKTOP_ONLY=true ./gradlew :desktopApp:packageRpm :desktopApp:createDistributable \
   -Pbitchord.version="$VERSION" -Pbitchord.packageBuild="$PACKAGE_BUILD"
 
 desktopApp/packaging/appimage.sh \

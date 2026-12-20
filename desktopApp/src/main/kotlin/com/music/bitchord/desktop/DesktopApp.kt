@@ -424,15 +424,6 @@ internal val DesktopAccent: Color get() = DesktopTheme.palette.accent
 /** Deleting, signing out, and anything that failed — the one place a colour survives, as on Android. */
 internal val DesktopDestructive: Color get() = DesktopTheme.palette.destructive
 
-/** A chip the way Android draws a chosen segment: solid white with black on it, or nothing at all. */
-@Composable
-internal fun desktopChipColors() = FilterChipDefaults.filterChipColors(
-    containerColor = Color.Transparent,
-    labelColor = DesktopSecondary,
-    selectedContainerColor = DesktopAccent,
-    selectedLabelColor = DesktopOnAccent,
-)
-
 /** Android's switch: a white track with a black knob on, a faint wash off. */
 @Composable
 internal fun desktopSwitchColors() = SwitchDefaults.colors(
@@ -10381,12 +10372,6 @@ internal fun Modifier.desktopChromeGlass(
  * The application toolbar and sidebar are opaque client content. DWM material, when accepted,
  * is limited to the separate native caption and does not replace this in-app glass.
  */
-@Composable
-internal fun Modifier.desktopWindowGlass(
-    edge: DesktopChromeEdge = DesktopChromeEdge.NONE,
-    fade: Float = 0.2f,
-): Modifier = desktopChromeGlass(edge, fade)
-
 /**
  * Separator within opaque application chrome, independent of the native caption material.
  */

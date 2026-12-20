@@ -22,7 +22,6 @@ import java.util.concurrent.CompletionStage
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +33,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 
 enum class OfficialConnectHandshakeCode {
-    UNREACHABLE, TIMEOUT, PROTOCOL, VERSION, UNPAIRED, DECLINED, BUSY, CLOSED, CANCELLED,
+    UNREACHABLE, TIMEOUT, PROTOCOL, VERSION, UNPAIRED, DECLINED, BUSY, CLOSED,
 }
 
 class OfficialConnectHandshakeException(
@@ -98,10 +97,13 @@ object OfficialConnectJdkTransportFactory : OfficialConnectTransportFactory {
     }
 
     private class Listener : WebSocket.Listener {
-        val incoming = LinkedBlockingQueue<OfficialConnectIncoming>()
+        // Bounded: a LAN peer must not grow memory before authentication.
+        // The largest legitimate frame is a Queue/Load window (171 tracks);
+        // 4 MiB is generous headroom over that.
+        val incoming = LinkedBlockingQueue<OfficialConnectIncoming>(64)
         private val closed = AtomicBoolean(false)
         private val text = StringBuilder()
-        private var binary = ByteArray(0)
+        private val binary = java.io.ByteArrayOutputStream()
 
         override fun onOpen(webSocket: WebSocket) {
             webSocket.request(1)
@@ -109,9 +111,18 @@ object OfficialConnectJdkTransportFactory : OfficialConnectTransportFactory {
 
         @Synchronized
         override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
+            if (text.length + data.length > MAX_FRAME_CHARS) {
+                text.setLength(0)
+                webSocket.abort()
+                offerClosed("oversized frame")
+                return null
+            }
             text.append(data)
             if (last) {
-                incoming.offer(OfficialConnectIncoming.Text(text.toString()))
+                if (!incoming.offer(OfficialConnectIncoming.Text(text.toString()))) {
+                    webSocket.abort()
+                    offerClosed("too many queued frames")
+                }
                 text.setLength(0)
             }
             webSocket.request(1)
@@ -120,11 +131,20 @@ object OfficialConnectJdkTransportFactory : OfficialConnectTransportFactory {
 
         @Synchronized
         override fun onBinary(webSocket: WebSocket, data: ByteBuffer, last: Boolean): CompletionStage<*>? {
+            if (binary.size() + data.remaining() > MAX_FRAME_BYTES) {
+                binary.reset()
+                webSocket.abort()
+                offerClosed("oversized frame")
+                return null
+            }
             val chunk = ByteArray(data.remaining()).also(data::get)
-            binary += chunk
+            binary.write(chunk)
             if (last) {
-                incoming.offer(OfficialConnectIncoming.Binary(binary))
-                binary = ByteArray(0)
+                if (!incoming.offer(OfficialConnectIncoming.Binary(binary.toByteArray()))) {
+                    webSocket.abort()
+                    offerClosed("too many queued frames")
+                }
+                binary.reset()
             }
             webSocket.request(1)
             return null
@@ -326,7 +346,7 @@ object OfficialConnectHandshake {
                 own.id, greeting.hello.id, greeting.clientNonce, greeting.serverNonce, myPublic, serverPublic,
             )
             val code = OfficialConnectCrypto.pairingCode(shared, transcript)
-            log("connect: pairing code $code shown; waiting for acceptance on ${greeting.hello.name}")
+            log("connect: pairing code shown; waiting for acceptance on ${greeting.hello.name}")
             onCode(code)
 
             val decided = next(transport, 95_000L)
@@ -482,3 +502,6 @@ class OfficialConnectLink(
         transport.close(reason)
     }
 }
+
+private const val MAX_FRAME_BYTES = 4 * 1024 * 1024
+private const val MAX_FRAME_CHARS = 4 * 1024 * 1024

@@ -39,11 +39,18 @@ fun isPortableOfficialTrackId(id: String): Boolean =
 fun sanitizeOfficialLoad(load: Load): Load? {
     if (load.tracks.isEmpty() || load.index !in load.tracks.indices) return null
     if (!isPortableOfficialTrackId(load.tracks[load.index].id)) return null
-    val kept = load.tracks.withIndex().filter { isPortableOfficialTrackId(it.value.id) }
-    val index = kept.indexOfFirst { it.index == load.index }
+    // Bound the work a peer can make us do: keep only the protocol window
+    // around the playing track (20 behind, 150 ahead), however large the
+    // Load claims to be.
+    val start = (load.index - OfficialConnectProtocol.QUEUE_BEHIND).coerceAtLeast(0)
+    val end = (load.index + OfficialConnectProtocol.QUEUE_AHEAD + 1).coerceAtMost(load.tracks.size)
+    val kept = load.tracks.subList(start, end).withIndex()
+        .filter { isPortableOfficialTrackId(it.value.id) }
+        .map { (start + it.index) to it.value }
+    val index = kept.indexOfFirst { it.first == load.index }
     if (index < 0) return null
     return load.copy(
-        tracks = kept.map { it.value },
+        tracks = kept.map { it.second },
         index = index,
         positionMs = load.positionMs.coerceAtLeast(0L),
         repeat = OfficialConnectRepeat.normalize(load.repeat),
@@ -178,9 +185,10 @@ class OfficialConnectSessionLogic(
         explicitSpeaker = OfficialConnectSpeaker.DESKTOP
         remoteState = null
         remoteStateAtMs = 0L
+        val window = load.tracks.take(OfficialConnectProtocol.QUEUE_BEHIND + 1 + OfficialConnectProtocol.QUEUE_AHEAD)
         remoteQueue = Queue(
-            tracks = load.tracks.take(OfficialConnectProtocol.QUEUE_BEHIND + 1 + OfficialConnectProtocol.QUEUE_AHEAD),
-            index = if (load.tracks.isEmpty()) 0 else load.index.coerceIn(load.tracks.indices),
+            tracks = window,
+            index = if (window.isEmpty()) 0 else load.index.coerceIn(window.indices),
         )
         inactivePublishedForPhoneSpeaker = false
         lastPublishedState = null
@@ -227,9 +235,10 @@ class OfficialConnectSessionLogic(
     }
 
     fun onRemoteQueue(queue: Queue): OfficialConnectRemoteSnapshot {
+        val window = queue.tracks.take(OfficialConnectProtocol.QUEUE_BEHIND + 1 + OfficialConnectProtocol.QUEUE_AHEAD)
         remoteQueue = queue.copy(
-            tracks = queue.tracks.take(OfficialConnectProtocol.QUEUE_BEHIND + 1 + OfficialConnectProtocol.QUEUE_AHEAD),
-            index = if (queue.tracks.isEmpty()) 0 else queue.index.coerceIn(queue.tracks.indices),
+            tracks = window,
+            index = if (window.isEmpty()) 0 else queue.index.coerceIn(window.indices),
         )
         return snapshot
     }
@@ -359,8 +368,6 @@ class OfficialConnectSessionLogic(
             // Load the phone is the remote even if its last state said
             // playing; after a Release the phone is speaker even if the
             // desktop still holds the handed-back queue paused.
-            explicitSpeaker == OfficialConnectSpeaker.DESKTOP -> OfficialConnectSpeaker.DESKTOP
-            explicitSpeaker == OfficialConnectSpeaker.PHONE -> OfficialConnectSpeaker.PHONE
             remote?.active == true && remote.playing -> OfficialConnectSpeaker.PHONE
             local?.active == true && local.playing -> OfficialConnectSpeaker.DESKTOP
             remote?.active == true && local?.active != true -> OfficialConnectSpeaker.PHONE

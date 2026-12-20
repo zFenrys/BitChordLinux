@@ -1,6 +1,6 @@
 package com.music.bitchord.desktop
 
-/** SemVer ordering, also accepting historic beta1 tags, omitted patch numbers, and stable -Hotfix suffixes. */
+/** Version ordering: SemVer, historic beta1 tags, omitted patch, -Hotfix, and fork base.counter (1.10.4.2). */
 internal data class DesktopUpdateVersion(val numbers: List<Int>, val pre: List<String>, val hotfix: Int = 0) : Comparable<DesktopUpdateVersion> {
     override fun compareTo(other: DesktopUpdateVersion): Int {
         for (i in 0 until maxOf(numbers.size, other.numbers.size)) {
@@ -24,7 +24,7 @@ internal data class DesktopUpdateVersion(val numbers: List<Int>, val pre: List<S
         private val HOTFIX_LABEL = Regex("^hotfix(?:\\.?([1-9][0-9]*))?$", RegexOption.IGNORE_CASE)
 
         fun parse(raw: String): DesktopUpdateVersion? {
-            val match = Regex("^v?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*))?)(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$").matchEntire(raw) ?: return null
+            val match = Regex("^v?((?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*))?(?:\\.(?:0|[1-9][0-9]*))?)(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$").matchEntire(raw) ?: return null
             val nums = match.groupValues[1].split('.').map { it.toIntOrNull() ?: return null }
             val label = match.groupValues[2]
             val hotfixMatch = HOTFIX_LABEL.matchEntire(label)

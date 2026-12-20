@@ -50,3 +50,18 @@ AGENTS.md
 /dist/
 appimagetool-*.AppImage
 runtime-x86_64-*
+# Local editor state and secrets/artifacts that must never be committed
+.project
+.settings/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+google-services.json
+*.apk
+*.aab
+squashfs-root/
+hs_err_pid*
+replay_pid*

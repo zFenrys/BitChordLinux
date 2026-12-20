@@ -279,7 +279,19 @@ class OfficialConnectStore(
         val parent = file.toAbsolutePath().parent
         Files.createDirectories(parent)
         restrict(parent, directory = true)
-        val temp = Files.createTempFile(parent, ".official-connect-", ".tmp")
+        // Create the temp file owner-only from the start: the pairing key
+        // must never sit in a world-readable file, even briefly.
+        val temp = runCatching {
+            Files.createTempFile(
+                parent, ".official-connect-", ".tmp",
+                java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                    setOf(
+                        PosixFilePermission.OWNER_READ,
+                        PosixFilePermission.OWNER_WRITE,
+                    ),
+                ),
+            )
+        }.getOrElse { Files.createTempFile(parent, ".official-connect-", ".tmp") }
         try {
             Files.writeString(temp, json.encodeToString(stored) + "\n")
             restrict(temp, directory = false)

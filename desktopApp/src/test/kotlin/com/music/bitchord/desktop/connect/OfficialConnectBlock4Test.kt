@@ -262,6 +262,27 @@ class OfficialConnectBlock4Test {
     }
 
     @Test
+    fun sanitizeLoadWindowsHugeQueueAroundPlayingTrack() {
+        val huge = Load(
+            tracks = (0 until 1000).map { track("t%010d".format(it)) },
+            index = 999,
+            positionMs = 0L,
+            playing = true,
+        )
+        val clean = sanitizeOfficialLoad(huge)
+        assertNotNull(clean)
+        assertEquals(21, clean.tracks.size)
+        assertEquals(20, clean.index)
+        assertEquals("t0000000999", clean.tracks[clean.index].id)
+        // Remote queue snapshot index must stay inside the truncated list.
+        val logic = OfficialConnectSessionLogic()
+        logic.onConnected(phone, nowMs = 0L)
+        val snapshot = logic.onRemoteQueue(Queue(tracks = huge.tracks, index = 999))
+        assertEquals(171, snapshot.queue?.tracks?.size)
+        assertTrue((snapshot.queue?.index ?: -1) in 0..170)
+    }
+
+    @Test
     fun sanitizeLoadRefusesUnplayableCurrentTrack() {
         // Current track is a local/addon-only id: caller answers
         // `unplayable`, session and speaker stay untouched.
