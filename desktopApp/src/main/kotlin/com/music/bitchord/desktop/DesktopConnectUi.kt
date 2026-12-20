@@ -54,10 +54,8 @@ import com.music.bitchord.ui.screens.desktopTopScrollFade
 import kotlinx.coroutines.launch
 
 /**
- * Settings page & pairing screen for BitChord LAN Connect.
- *
- * Lets Android BitChord discover this PC over Wi-Fi (mDNS) or pair via PIN / manual IP
- * (including Tailscale) and control playback directly on this computer.
+ * Connect settings page. The clean official Connect page is primary;
+ * Cross Control remains available below as a collapsed legacy section.
  */
 @Composable
 internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
@@ -75,19 +73,19 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
     var pinDraft by remember(state.pin) { mutableStateOf(state.pin) }
     var pinFeedback by remember { mutableStateOf<String?>(null) }
     var copiedNotice by remember { mutableStateOf<String?>(null) }
-    var showDiagDetails by remember { mutableStateOf(phoneConnect.error != null || diagResult?.firewall?.repairSupported == true) }
-    // No auto-scroll to diagnostics on open: the page must start at the top,
-    // where the Official Connect card sits, even when an old Cross Control
-    // error has pre-expanded the diagnostics section below.
+    var showLegacy by remember { mutableStateOf(false) }
+    var showDiagDetails by remember { mutableStateOf(false) }
     var dismissedFwOutcome by remember { mutableStateOf<FirewallOutcome?>(null) }
 
-    DisposableEffect(enabled) {
-        val stop = if (enabled) PhoneConnectController.discover() else ({})
+    // Cross Control discovery and diagnostics only run while its legacy
+    // section is open; the clean Connect page above owns the normal flow.
+    DisposableEffect(enabled, showLegacy) {
+        val stop = if (enabled && showLegacy) PhoneConnectController.discover() else ({})
         onDispose(stop)
     }
 
-    LaunchedEffect(enabled) {
-        if (enabled) {
+    LaunchedEffect(enabled, showLegacy) {
+        if (enabled && showLegacy) {
             DesktopConnectHost.refreshNetwork()
             CrossControlDiagnosticsManager.runDiagnostics(force = false)
         }
@@ -112,13 +110,13 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "Cross Control Settings",
+                            "Connect to Phone",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = DesktopForeground,
                         )
                         Text(
-                            "Control playback on this PC from BitChord Android on the same network",
+                            "Play on BitChord for Android, or control this computer from your phone",
                             style = MaterialTheme.typography.bodySmall,
                             color = DesktopSecondary,
                         )
@@ -129,8 +127,61 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
                 }
             }
 
-            OfficialConnectTestCard()
+            OfficialConnectPage()
 
+            // Cross Control stays available, but out of the way.
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = panelInset(20.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(DesktopCardFill)
+                    .border(1.dp, DesktopCardEdge, RoundedCornerShape(14.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Cross Control (legacy)",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DesktopForeground,
+                        )
+                        Text(
+                            when {
+                                state.connectedClients.isNotEmpty() ->
+                                    "Connected: ${state.connectedClients.joinToString(", ") { it.clientName }}"
+                                phoneConnect.connected ->
+                                    "Playing on phone"
+                                else ->
+                                    "Previous Android Connect pairing, PIN, QR and diagnostics."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DesktopSecondary,
+                        )
+                    }
+                    TextButton(onClick = { showLegacy = !showLegacy }) {
+                        Text(if (showLegacy) "Hide" else "Show")
+                        Icon(
+                            if (showLegacy) {
+                                DesktopIcons.Window.ExpandLess
+                            } else {
+                                DesktopIcons.Window.ExpandMore
+                            },
+                            contentDescription = null,
+                            tint = DesktopSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            if (showLegacy) {
             // Enable toggle & live status
             Column(
                 Modifier
@@ -513,6 +564,7 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = panelInset(20.dp))
                     .clip(RoundedCornerShape(14.dp))
                     .background(DesktopCardFill)
                     .border(1.dp, DesktopCardEdge, RoundedCornerShape(14.dp))
@@ -800,6 +852,7 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
                     }
                 }
             }
+            } // Cross Control (legacy)
         }
 
         if (!LocalDesktopPanelIsPage.current) {

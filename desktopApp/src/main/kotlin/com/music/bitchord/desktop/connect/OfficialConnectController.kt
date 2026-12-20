@@ -35,6 +35,13 @@ data class OfficialConnectDeviceUi(
     val knownByPhone: Boolean? = null,
 )
 
+data class OfficialConnectPairedPhoneUi(
+    val id: String,
+    val name: String,
+    val host: String? = null,
+    val port: Int? = null,
+)
+
 data class OfficialConnectPairingUi(
     val deviceId: String,
     val name: String,
@@ -45,11 +52,14 @@ data class OfficialConnectPairingUi(
 )
 
 data class OfficialConnectSnapshot(
+    val enabled: Boolean = true,
     val ownName: String = OfficialConnectStore.defaultDeviceName(),
+    val ownForm: String = "desktop",
     val scanning: Boolean = false,
     val devices: List<OfficialConnectDeviceUi> = emptyList(),
+    val pairedPhones: List<OfficialConnectPairedPhoneUi> = emptyList(),
     val pairing: OfficialConnectPairingUi? = null,
-    val status: String = "Not scanned yet. Scan only runs when you ask.",
+    val status: String = "Looking for phones on this network…",
     val diagnostics: List<String> = emptyList(),
     val connectedPeerId: String? = null,
     val connectedPeerName: String? = null,
@@ -68,9 +78,9 @@ interface OfficialConnectPlayerListener {
 }
 
 /**
- * Official Connect controller: scan on request, pair, resume, then run the
- * sealed session as a bidirectional remote (Block 3). No periodic scan yet;
- * that and the final toggle are Block 5, so a closed panel costs nothing.
+ * Official Connect controller: controlled discovery while the Connect page
+ * is open, pairing, resume, and the sealed bidirectional remote session.
+ * With the master toggle off, or the page closed, there is no periodic scan.
  */
 object OfficialConnectController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -89,6 +99,8 @@ object OfficialConnectController {
     private var link: OfficialConnectLink? = null
     private var linkJob: Job? = null
     private var candidatesById: Map<String, OfficialConnectFound> = emptyMap()
+    @Volatile private var pageVisible = false
+    @Volatile private var manualDisconnectSuppressed = false
     private val sessionLogic = OfficialConnectSessionLogic()
     @Volatile private var playerListener: OfficialConnectPlayerListener? = null
 
@@ -101,8 +113,108 @@ object OfficialConnectController {
         }
     }
 
+    /**
+     * The clean Connect page owns discovery. Opening it scans once; the UI
+     * asks for a controlled refresh while it stays open. Closing it cancels
+     * an unfinished scan and stops all polling.
+     */
+    fun setPageVisible(visible: Boolean) {
+        val wasVisible = pageVisible
+        pageVisible = visible
+        if (visible && !wasVisible) {
+            manualDisconnectSuppressed = false
+            if (_state.value.enabled && !_state.value.connected) scan()
+        } else if (!visible) {
+            synchronized(lock) {
+                scanJob?.cancel()
+                scanJob = null
+            }
+            _state.update { it.copy(scanning = false) }
+        }
+    }
+
+    /** Periodic refresh requested by the visible page; never runs elsewhere. */
+    fun refreshWhilePageOpen() {
+        if (!pageVisible || !_state.value.enabled || _state.value.connected) return
+        scan(autoConnect = !manualDisconnectSuppressed, explicit = false)
+    }
+
+    fun setEnabled(enabled: Boolean) {
+        if (_state.value.enabled == enabled) {
+            scope.launch { runCatching { store.updatePreferences(enabled = enabled) } }
+            return
+        }
+        _state.update {
+            it.copy(
+                enabled = enabled,
+                scanning = if (enabled) it.scanning else false,
+                devices = if (enabled) it.devices else emptyList(),
+                pairing = if (enabled) it.pairing else null,
+                status = if (enabled) {
+                    "Looking for phones on this network…"
+                } else {
+                    "Connect is off. Phones cannot find or control this computer."
+                },
+            )
+        }
+        scope.launch {
+            runCatching { store.updatePreferences(enabled = enabled) }
+                .onFailure { log("connect: could not save toggle: ${it.message ?: it.javaClass.simpleName}") }
+        }
+        if (!enabled) {
+            manualDisconnectSuppressed = false
+            val transport = synchronized(lock) {
+                scanJob?.cancel()
+                scanJob = null
+                pairJob?.cancel()
+                pairJob = null
+                activePairTransport.also { activePairTransport = null }
+            }
+            transport?.close("disabled")
+            disconnectInternal("Connect is off. Phones cannot find or control this computer.")
+            log("connect: disabled by user; discovery and session stopped")
+        } else {
+            log("connect: enabled by user")
+            if (pageVisible && !_state.value.connected) scan()
+        }
+    }
+
+    fun setOwnName(name: String) {
+        val clean = name.trim().take(64)
+        if (clean.isBlank() || clean == _state.value.ownName) return
+        _state.update { it.copy(ownName = clean) }
+        scope.launch {
+            runCatching { store.updatePreferences(deviceName = clean) }
+                .onFailure { log("connect: could not save computer name: ${it.message ?: it.javaClass.simpleName}") }
+        }
+        synchronized(lock) { link }?.let { current ->
+            scope.launch { runCatching { current.send(DeviceInfo(clean)) } }
+        }
+    }
+
+    fun setOwnForm(form: String) {
+        val clean = OfficialConnectStore.normalizeForm(form)
+        if (clean == _state.value.ownForm) return
+        _state.update { it.copy(ownForm = clean) }
+        scope.launch {
+            runCatching { store.updatePreferences(deviceForm = clean) }
+                .onFailure { log("connect: could not save computer form: ${it.message ?: it.javaClass.simpleName}") }
+        }
+    }
+
+    fun dismissPairingMessage() {
+        _state.update { snapshot ->
+            if (snapshot.pairing?.status in setOf("declined", "failed", "cancelled")) {
+                snapshot.copy(pairing = null)
+            } else {
+                snapshot
+            }
+        }
+    }
+
     /** Desktop UI -> phone. Suppressed unless the phone is the speaker. */
     fun sendControl(control: Control) {
+        if (!_state.value.enabled) return
         val current = synchronized(lock) { link } ?: return
         if (!sessionLogic.canSendControl()) {
             log("connect: control ${control.action} suppressed (phone is not speaker)")
@@ -117,6 +229,7 @@ object OfficialConnectController {
 
     /** Desktop playback -> phone, throttled and speaker-gated by [sessionLogic]. */
     fun publishLocal(state: State, queue: Queue?, force: Boolean = false) {
+        if (!_state.value.enabled) return
         val current = synchronized(lock) { link } ?: return
         val previousSpeaker = sessionLogic.snapshot.speaker
         val messages = synchronized(sessionLogic) {
@@ -143,18 +256,38 @@ object OfficialConnectController {
     }
 
     fun scan() {
+        manualDisconnectSuppressed = false
+        scan(autoConnect = true, explicit = true)
+    }
+
+    private fun scan(autoConnect: Boolean, explicit: Boolean) {
+        if (!_state.value.enabled) return
         synchronized(lock) {
             if (scanJob?.isActive == true || pairJob?.isActive == true) return
-            scanJob = scope.launch { scanNow() }
+            scanJob = scope.launch { scanNow(autoConnect) }
         }
+        if (explicit) log("connect: scan requested")
     }
 
     fun pair(deviceId: String) {
+        if (!_state.value.enabled) return
+        manualDisconnectSuppressed = false
         synchronized(lock) {
             if (pairJob?.isActive == true) return
             val candidate = candidatesById[deviceId] ?: _state.value.devices
                 .firstOrNull { it.id == deviceId }
                 ?.let { OfficialConnectFound(it.id, it.name, it.host, it.port, it.via) }
+                ?: _state.value.pairedPhones
+                    .firstOrNull { it.id == deviceId && it.host != null }
+                    ?.let {
+                        OfficialConnectFound(
+                            it.id,
+                            it.name,
+                            it.host!!,
+                            it.port ?: OfficialConnectProtocol.DEFAULT_PORT,
+                            OfficialConnectVia.REMEMBERED,
+                        )
+                    }
                 ?: return
             pairJob = scope.launch { pairNow(candidate) }
         }
@@ -174,6 +307,12 @@ object OfficialConnectController {
     }
 
     fun disconnect() {
+        manualDisconnectSuppressed = true
+        disconnectInternal("Disconnected. Reconnect when you want.")
+        log("connect: disconnected by user")
+    }
+
+    private fun disconnectInternal(status: String) {
         val current = synchronized(lock) {
             val old = link
             link = null
@@ -194,13 +333,12 @@ object OfficialConnectController {
         _state.update { snapshot ->
             snapshot.copy(
                 devices = snapshot.devices.map { it.copy(connected = false) },
-                status = "Disconnected. Scan again to reconnect a paired phone.",
+                status = status,
                 connectedPeerId = null,
                 connectedPeerName = null,
                 remote = OfficialConnectRemoteSnapshot(),
             )
         }
-        log("connect: disconnected by user")
     }
 
     fun forget(deviceId: String) {
@@ -214,6 +352,7 @@ object OfficialConnectController {
                     devices = snapshot.devices.map {
                         if (it.id == deviceId) it.copy(paired = false, connected = false) else it
                     },
+                    pairedPhones = snapshot.pairedPhones.filter { it.id != deviceId },
                     status = "Forgot this phone on this computer. Pair again to reconnect.",
                 )
             }
@@ -221,12 +360,28 @@ object OfficialConnectController {
         }
     }
 
-    private suspend fun scanNow() {
-        _state.update { it.copy(scanning = true, status = "Scanning local network…") }
-        log("connect: scan requested")
+    private suspend fun scanNow(autoConnect: Boolean) {
+        if (!_state.value.enabled) return
+        _state.update { it.copy(scanning = true, status = "Looking for phones on this network…") }
         try {
             val (stored, own) = store.ensureIdentity()
-            _state.update { it.copy(ownName = own.name) }
+            if (!stored.enabled) {
+                _state.update {
+                    it.copy(
+                        enabled = false,
+                        scanning = false,
+                        status = "Connect is off. Phones cannot find or control this computer.",
+                    )
+                }
+                return
+            }
+            _state.update {
+                it.copy(
+                    ownName = own.name,
+                    ownForm = own.form,
+                    pairedPhones = pairedPhoneUis(stored),
+                )
+            }
             val mdns = discovery.browse()
             val candidates = LinkedHashMap<String, OfficialConnectFound>()
             fun add(candidate: OfficialConnectFound) {
@@ -263,27 +418,39 @@ object OfficialConnectController {
             }
             log("connect: probing ${candidates.size} candidate(s): " +
                 candidates.values.joinToString(", ") { "${it.host}:${it.port}/${it.via}" })
-            coroutineScope {
+            val seenIds = coroutineScope {
                 candidates.values.map { candidate ->
-                    async { consider(candidate, own) }
-                }.awaitAll()
+                    async { consider(candidate, own, autoConnect) }
+                }.awaitAll().filterNotNull().toSet()
             }
-            val devices = _state.value.devices
-            _state.update {
-                it.copy(
+            _state.update { snapshot ->
+                val devices = snapshot.devices.filter { device ->
+                    device.connected || device.id in seenIds
+                }
+                snapshot.copy(
                     scanning = false,
+                    devices = devices,
                     status = when {
                         devices.any { device -> device.connected } ->
                             "Connected to ${devices.first { device -> device.connected }.name}."
                         devices.isNotEmpty() ->
-                            "Found ${devices.size} phone(s). Pair with the one you want."
+                            "Found ${devices.size} phone(s) on this network."
                         else ->
-                            "No phone found. Check same Wi-Fi, Connect on in the official app, and the diagnostics below."
+                            "No phones found. Open BitChord on your phone on this network."
                     },
                 )
             }
         } catch (error: CancellationException) {
-            _state.update { it.copy(scanning = false, status = "Scan cancelled.") }
+            _state.update {
+                it.copy(
+                    scanning = false,
+                    status = when {
+                        !it.enabled -> "Connect is off. Phones cannot find or control this computer."
+                        pageVisible -> "Scan cancelled."
+                        else -> it.status
+                    },
+                )
+            }
             throw error
         } catch (error: Exception) {
             log("connect: scan failed: ${error.message ?: error.javaClass.simpleName}")
@@ -296,7 +463,11 @@ object OfficialConnectController {
         }
     }
 
-    private suspend fun consider(candidate: OfficialConnectFound, own: OfficialConnectOwnIdentity) {
+    private suspend fun consider(
+        candidate: OfficialConnectFound,
+        own: OfficialConnectOwnIdentity,
+        autoConnect: Boolean,
+    ): String? {
         val timeoutMs = if (candidate.via == OfficialConnectVia.MDNS) 3_000L else 1_500L
         try {
             val greeting = OfficialConnectHandshake.greet(
@@ -312,24 +483,33 @@ object OfficialConnectController {
             if (synchronized(lock) { link?.peer?.id } == greeting.hello.id) {
                 greeting.transport.close("duplicate")
                 log("connect: ${greeting.hello.name} already connected; duplicate greeting closed")
-                return
+                return greeting.hello.id
             }
             if (pairedPhone == null) {
                 greeting.transport.close("later")
                 log("connect: ${greeting.hello.name} is unpaired; listed for pairing")
-                return
+                return greeting.hello.id
             }
             if (greeting.hello.known != true) {
                 greeting.transport.close("unpaired")
                 store.forget(greeting.hello.id)
                 upsertDevice(found, greeting.hello, paired = false, connected = false)
+                _state.update { snapshot ->
+                    snapshot.copy(pairedPhones = snapshot.pairedPhones.filter { it.id != greeting.hello.id })
+                }
                 log("connect: ${greeting.hello.name} forgot this computer; local key removed, pair again")
-                return
+                return greeting.hello.id
+            }
+            if (!autoConnect) {
+                greeting.transport.close("manual-disconnect")
+                log("connect: ${greeting.hello.name} is available; auto-reconnect suppressed after manual disconnect")
+                return greeting.hello.id
             }
             val resumed = OfficialConnectHandshake.resume(
                 greeting, pairedPhone.keyBytes(), own, ::log,
             )
             attach(resumed, found)
+            return greeting.hello.id
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -339,6 +519,7 @@ object OfficialConnectController {
             } else {
                 log("connect: could not reach ${candidate.host}:${candidate.port} via ${candidate.via}: $message")
             }
+            return null
         }
     }
 
@@ -415,21 +596,37 @@ object OfficialConnectController {
             attach(session, found)
             _state.update { snapshot ->
                 snapshot.copy(
-                    pairing = snapshot.pairing?.copy(
-                        status = "paired",
-                        message = "Paired and connected.",
-                    ),
+                    pairing = null,
                     status = "Connected to ${greeting.hello.name}.",
                 )
             }
         } catch (error: CancellationException) {
             _state.update { snapshot ->
-                snapshot.copy(
-                    pairing = snapshot.pairing?.copy(status = "cancelled", message = "Pairing cancelled."),
-                    status = "Pairing cancelled.",
-                )
+                if (!snapshot.enabled) {
+                    snapshot.copy(
+                        pairing = null,
+                        status = "Connect is off. Phones cannot find or control this computer.",
+                    )
+                } else {
+                    snapshot.copy(
+                        pairing = snapshot.pairing?.copy(
+                            status = "cancelled",
+                            message = "Pairing cancelled.",
+                        ),
+                        status = "Pairing cancelled.",
+                    )
+                }
             }
         } catch (error: Exception) {
+            if (!_state.value.enabled) {
+                _state.update {
+                    it.copy(
+                        pairing = null,
+                        status = "Connect is off. Phones cannot find or control this computer.",
+                    )
+                }
+                return
+            }
             val declined = error is OfficialConnectHandshakeException &&
                 error.code == OfficialConnectHandshakeCode.DECLINED
             val message = error.message ?: error.javaClass.simpleName
@@ -467,6 +664,7 @@ object OfficialConnectController {
             it.copy(
                 connectedPeerId = session.peer.id,
                 connectedPeerName = session.peer.name,
+                pairedPhones = pairedPhoneUis(store.peek()),
                 remote = remote,
             )
         }
@@ -496,7 +694,7 @@ object OfficialConnectController {
                             devices = snapshot.devices.map {
                                 if (it.id == session.peer.id) it.copy(connected = false) else it
                             },
-                            status = "Disconnected from ${session.peer.name}. Scan to reconnect.",
+                            status = "Disconnected from ${session.peer.name}. It will reconnect when found.",
                             connectedPeerId = null,
                             connectedPeerName = null,
                             remote = OfficialConnectRemoteSnapshot(),
@@ -551,6 +749,9 @@ object OfficialConnectController {
                         devices = it.devices.map { device ->
                             if (device.id == peer.id) device.copy(name = message.name) else device
                         },
+                        pairedPhones = it.pairedPhones.map { phone ->
+                            if (phone.id == peer.id) phone.copy(name = message.name) else phone
+                        },
                     )
                 }
                 log("connect: ${peer.name}: device renamed to ${message.name}")
@@ -593,6 +794,18 @@ object OfficialConnectController {
         }
     }
 
+    private fun pairedPhoneUis(stored: OfficialConnectStored?): List<OfficialConnectPairedPhoneUi> =
+        stored?.phones.orEmpty()
+            .map { phone ->
+                OfficialConnectPairedPhoneUi(
+                    id = phone.id,
+                    name = phone.name,
+                    host = phone.host,
+                    port = phone.port,
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+
     private fun initialSnapshot(): OfficialConnectSnapshot {
         val stored = runCatching {
             OfficialConnectStore(desktopAppDataDir().resolve("official-connect.json")).peek()
@@ -609,14 +822,18 @@ object OfficialConnectController {
                 connected = false,
             )
         }
+        val enabled = stored?.enabled ?: true
         return OfficialConnectSnapshot(
-            ownName = stored?.deviceName?.takeIf { it.isNotBlank() }
+            enabled = enabled,
+            ownName = stored?.deviceName?.trim()?.takeIf { it.isNotBlank() }
                 ?: OfficialConnectStore.defaultDeviceName(),
-            devices = devices,
-            status = if (devices.isEmpty()) {
-                "Not scanned yet. Scan only runs when you ask."
+            ownForm = OfficialConnectStore.normalizeForm(stored?.deviceForm),
+            devices = if (enabled) devices else emptyList(),
+            pairedPhones = pairedPhoneUis(stored),
+            status = if (enabled) {
+                "Looking for phones on this network…"
             } else {
-                "Paired phone remembered. Scan to reconnect."
+                "Connect is off. Phones cannot find or control this computer."
             },
         )
     }

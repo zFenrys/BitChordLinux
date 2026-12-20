@@ -221,7 +221,7 @@ internal fun DesktopSettingsScreen(
             navigationRow(LISTEN_TOGETHER.title, "Create or join a room by code, nickname, party size, custom server, queue and host controls") { onOpenPage(LISTEN_TOGETHER) }
         }
         sections.section(CONNECT) {
-            navigationRow(CONNECT.title, "Pair Android phone over local network Wi-Fi or Tailscale with PIN and QR code to control PC playback") { onOpenPage(CONNECT) }
+            navigationRow(CONNECT.title, "Pair BitChord for Android on this network, play on your phone or control this computer from it") { onOpenPage(CONNECT) }
         }
         sections.section(AUDIO_QUALITY) {
             toggle(
