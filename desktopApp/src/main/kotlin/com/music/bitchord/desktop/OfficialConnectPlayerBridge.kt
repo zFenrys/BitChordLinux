@@ -503,7 +503,7 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
         val state = State(
             active = song != null,
             playing = service.engine.playingOrStarting,
-            buffering = engineState.isLoading || engineState.awaitingAudio,
+            buffering = engineState.isLoading || (engineState.isPlaying && engineState.awaitingAudio),
             ended = song != null && !engineState.isPlaying && durationMs > 0L &&
                 positionMs >= durationMs - 500L && !queue.hasNext,
             track = song?.toOfficialTrack(durationMs),
