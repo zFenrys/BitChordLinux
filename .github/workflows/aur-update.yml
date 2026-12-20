@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   prepare:
+    # Disabled in this fork: upstream automation, not ours to run.
+    if: false
     name: Open a reviewable AUR package bump
     if: github.event_name != 'release' || (!github.event.release.prerelease && !github.event.release.draft)
     runs-on: ubuntu-latest

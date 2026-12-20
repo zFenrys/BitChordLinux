@@ -9,6 +9,8 @@ permissions:
 
 jobs:
   close:
+    # Disabled in this fork: upstream automation, not ours to run.
+    if: false
     if: >-
       !github.event.issue.pull_request &&
       startsWith(github.event.comment.body, '/close') &&
