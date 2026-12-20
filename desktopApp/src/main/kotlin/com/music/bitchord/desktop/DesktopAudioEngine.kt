@@ -2573,7 +2573,10 @@ class DesktopPlaybackEngine internal constructor(
         resetPlayhead(track, track.startUs)
         paused = !requestedPlay
         publishTrack(track, isPlaying = !paused)
-        _state.update { it.copy(awaitingAudio = true) }
+        // A paused handoff is ready, not buffering: awaitingAudio only clears
+        // once PCM is written, which never happens while paused, so setting
+        // it here left the phone's play button spinning forever.
+        if (!paused) _state.update { it.copy(awaitingAudio = true) }
         publishActivePipelineNotice()
     }
 
@@ -2714,7 +2717,7 @@ class DesktopPlaybackEngine internal constructor(
                 mixing = false,
                 positionSampledAtNanos = System.nanoTime(),
                 seeks = it.seeks + 1,
-                awaitingAudio = true,
+                awaitingAudio = !paused,
             )
         }
     }

@@ -108,6 +108,8 @@ class DesktopInstantPlaybackEngineTest {
         waitFor("second track loaded") {
             engine.state.value.song?.videoId == "second" && !engine.state.value.isLoading
         }
+        // Loaded paused (the phone handoff case) is ready, not buffering.
+        assertFalse(engine.state.value.awaitingAudio)
         engine.play()
         waitFor("resumed playback") { engine.state.value.isPlaying }
         engine.setOutputPrecision("FLOAT_32")
