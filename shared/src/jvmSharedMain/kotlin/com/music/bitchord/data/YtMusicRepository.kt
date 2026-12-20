@@ -502,7 +502,9 @@ object YtMusicRepository {
      * for a catalogue track. Returns null when no video version is found.
      */
     suspend fun resolveVideo(song: Song): Song? {
-        if (song.isVideo) return null
+        // Already a video upload: it is its own video version. Searching for
+        // a counterpart of a music clip finds nothing and refuses the switch.
+        if (song.isVideo) return song
         if (song.isAudioOnlyVideo) {
             return song.copy(isVideo = true, isVideoOrigin = true, isAudioOnlyVideo = false)
         }

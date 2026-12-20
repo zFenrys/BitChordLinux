@@ -981,7 +981,7 @@ object TrackMatcher {
      */
     private val VERSION_WORDS = setOf(
         "remix", "remixes", "rmx", "refix", "flip", "bootleg", "mashup", "medley",
-        "live", "concert", "unplugged", "acoustic", "instrumental", "karaoke",
+        "live", "concert", "unplugged", "acoustic", "instrumental", "karaoke", "piano", "cover",
         // A stem is not the song. "Vocals Only", "Acapella", "Backing Track"
         // and friends carry the right title and the right artist and are not
         // remotely the recording anybody asked for.
