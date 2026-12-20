@@ -143,6 +143,30 @@ class DesktopVideoSessionTest {
         } finally { session.close(); scope.cancel() }
     }
 
+
+    @Test fun slowResolutionTimesOutVisiblyInsteadOfLoadingForever() = runBlocking {
+        val clock = MutableStateFlow(state("slow"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val session = DesktopVideoSession(
+            scope,
+            clock,
+            { 1f },
+            { _, _ ->
+                delay(5_000)
+                null
+            },
+            { Decoder() },
+            resolveTimeoutMs = 50,
+        )
+        try {
+            session.attach("slow")
+            await { session.failed.value }
+            assertTrue(session.failureMessage.value.orEmpty().contains("timed out"))
+            assertTrue(session.failureMessage.value.orEmpty().contains("Audio keeps playing"))
+            assertNull(session.frame.value)
+        } finally { session.close(); scope.cancel() }
+    }
+
     @Test fun seekingAfterEndDoesNotOpenAnotherStream() = runBlocking {
         val clock = MutableStateFlow(state("a"))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

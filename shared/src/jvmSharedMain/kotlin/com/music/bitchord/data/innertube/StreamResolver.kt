@@ -5,12 +5,14 @@ import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.NerdStats
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,6 +42,7 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamType
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.TimeUnit
 
 /**
@@ -281,6 +284,162 @@ object StreamResolver {
         remember(videoId, stream.url)
         return stream.url
     }
+
+    /**
+     * The picture for a music video, bounded like audio resolution.
+     *
+     * InnerTubeX gets the first chance, but not an unbounded one: its client
+     * catalog can spend minutes being refused one client at a time while the
+     * picture spinner turns and the audio is already playing. After a short
+     * head start, NewPipe extraction races it as the second source; whichever
+     * returns a real video-only stream first wins and the loser is cancelled.
+     * The requested height is passed through unchanged — no resolution cap is
+     * introduced here.
+     */
+    suspend fun resolveVideo(
+        videoId: String,
+        maxHeight: Int,
+    ): InnerTubeXResolver.VideoStream? {
+        init
+        return raceDelayedFallback(
+            fallbackDelayMs = VIDEO_FALLBACK_DELAY_MS,
+            primary = {
+                withTimeoutOrNull(VIDEO_INNERTUBEX_TIMEOUT_MS) {
+                    try {
+                        InnerTubeXResolver.extractVideo(videoId, maxHeight)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        TrackLog.w(TAG, "InnerTubeX video failed for $videoId: ${e.javaClass.simpleName}: ${e.message}")
+                        null
+                    }
+                }.also {
+                    if (it == null) {
+                        TrackLog.w(TAG, "InnerTubeX found no usable video for $videoId within ${VIDEO_INNERTUBEX_TIMEOUT_MS}ms")
+                    }
+                }
+            },
+            fallback = {
+                try {
+                    newPipeVideoStream(videoId, maxHeight)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    TrackLog.w(TAG, "NewPipe video fallback failed for $videoId: ${e.javaClass.simpleName}: ${e.message}")
+                    null
+                }
+            },
+        )
+    }
+
+    /** First non-null source wins; [fallback] only starts after [fallbackDelayMs]. */
+    internal suspend fun <T> raceDelayedFallback(
+        fallbackDelayMs: Long,
+        primary: suspend () -> T?,
+        fallback: suspend () -> T?,
+    ): T? = coroutineScope {
+        val result = CompletableDeferred<T?>()
+        val remaining = AtomicInteger(2)
+        fun complete(value: T?) {
+            if (value != null) {
+                result.complete(value)
+            } else if (remaining.decrementAndGet() == 0) {
+                result.complete(null)
+            }
+        }
+        val primaryJob = async {
+            try {
+                complete(primary())
+            } catch (e: CancellationException) {
+                complete(null)
+                throw e
+            }
+        }
+        val fallbackJob = async {
+            try {
+                delay(fallbackDelayMs)
+                complete(fallback())
+            } catch (e: CancellationException) {
+                complete(null)
+                throw e
+            }
+        }
+        try {
+            result.await()
+        } finally {
+            primaryJob.cancel()
+            fallbackJob.cancel()
+        }
+    }
+
+    internal data class VideoCandidate(
+        val url: String,
+        val width: Int,
+        val height: Int,
+        val mimeType: String,
+        val bitrate: Int,
+    )
+
+    /** Highest rendition at or under [maxHeight], otherwise the smallest above it. */
+    internal fun pickVideoCandidate(
+        candidates: List<VideoCandidate>,
+        maxHeight: Int,
+    ): VideoCandidate? {
+        val valid = candidates.filter { it.url.isNotBlank() && it.height > 0 }
+        if (valid.isEmpty()) return null
+        val targetHeight = valid.filter { it.height <= maxHeight }.maxOfOrNull { it.height }
+            ?: valid.minOf { it.height }
+        return valid.filter { it.height == targetHeight }
+            .maxWithOrNull(
+                compareBy<VideoCandidate> { it.mimeType.lowercase().startsWith("video/mp4") }
+                    .thenBy { it.bitrate },
+            )
+    }
+
+    private suspend fun newPipeVideoStream(
+        videoId: String,
+        maxHeight: Int,
+    ): InnerTubeXResolver.VideoStream? = extractionGate.withLock {
+        withContext(Dispatchers.IO) {
+            val extractor = ServiceList.YouTube.getStreamExtractor(
+                "https://www.youtube.com/watch?v=$videoId",
+            )
+            extractor.fetchPage()
+            val candidates = extractor.videoOnlyStreams
+                .filter {
+                    !it.content.isNullOrBlank() &&
+                        it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
+                        !isLiveUrl(it.content)
+                }
+                .map {
+                    VideoCandidate(
+                        url = it.content,
+                        width = it.width,
+                        height = it.height,
+                        mimeType = it.format?.mimeType.orEmpty(),
+                        bitrate = it.bitrate,
+                    )
+                }
+            val picked = pickVideoCandidate(candidates, maxHeight) ?: return@withContext null
+            TrackLog.d(
+                TAG,
+                "video: ${picked.width}x${picked.height} ${picked.mimeType} via NewPipe fallback",
+                about = videoId,
+            )
+            InnerTubeXResolver.VideoStream(
+                videoId = videoId,
+                url = picked.url,
+                width = picked.width,
+                height = picked.height,
+                mimeType = picked.mimeType,
+                headers = PlayerClient.forStreamUrl(picked.url).mediaHeaders(),
+                heights = candidates.map { it.height }.filter { it > 0 }.distinct().sortedDescending(),
+            )
+        }
+    }
+
+    private const val VIDEO_INNERTUBEX_TIMEOUT_MS = 15_000L
+    private const val VIDEO_FALLBACK_DELAY_MS = 6_000L
 
     /** Per-track loudness, read once and kept for as long as the process runs. */
     private val loudness = ConcurrentHashMap<String, Double>()

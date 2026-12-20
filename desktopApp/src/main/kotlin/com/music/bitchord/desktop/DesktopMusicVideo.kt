@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.geometry.Size
 import com.music.bitchord.data.innertube.InnerTubeXResolver
+import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.ui.player.MusicVideoQualityUi
 import com.music.bitchord.ui.LocalDesktopPresentationVisible
 import kotlinx.coroutines.*
@@ -35,6 +36,8 @@ internal data class MusicVideoResources(
     val publishedBytes: Long,
 )
 
+internal class VideoResolveTimeoutException(message: String) : Exception(message)
+
 /** One audio-clocked decoder shared by the currently visible surfaces. */
 internal class DesktopVideoSession(
     private val scope: CoroutineScope,
@@ -44,6 +47,7 @@ internal class DesktopVideoSession(
     private val decoderFactory: (Job?) -> DesktopVideoDecoder,
     private val onError: (Exception) -> Unit = {},
     private val enabled: StateFlow<Boolean> = MutableStateFlow(true),
+    private val resolveTimeoutMs: Long = VIDEO_RESOLVE_TIMEOUT_MS,
 ) : AutoCloseable {
     private val users = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val fullUsers = MutableStateFlow<Map<String, Int>>(emptyMap())
@@ -66,6 +70,7 @@ internal class DesktopVideoSession(
     private var awaitingDraw = false
     private val drawSignal = Channel<Unit>(Channel.CONFLATED)
     val failed = MutableStateFlow(false)
+    val failureMessage = MutableStateFlow<String?>(null)
 
     private data class SessionRequest(val id: String?, val held: Int?, val retry: Int, val compact: Boolean)
 
@@ -201,6 +206,7 @@ internal class DesktopVideoSession(
             .collectLatest { (id, height, _, isCompact) ->
                 if (id == null || latestFrame.value?.first != id) clearFrame()
                 failed.value = false
+                failureMessage.value = null
                 quality.value = MusicVideoQualityUi(held = height)
                 if (id == null) return@collectLatest
                 val worker = currentCoroutineContext().job
@@ -208,7 +214,14 @@ internal class DesktopVideoSession(
                 var decoderToClose: DesktopVideoDecoder? = null
                 try {
                     val targetHeight = if (isCompact) minOf(height ?: 1080, COMPACT_MAX_HEIGHT) else (height ?: 1080)
-                    val stream = resolve(id, targetHeight) ?: error("No playable video stream")
+                    val stream = try {
+                        withTimeout(resolveTimeoutMs) { resolve(id, targetHeight) }
+                    } catch (timeout: TimeoutCancellationException) {
+                        if (!currentCoroutineContext().isActive) throw timeout
+                        throw VideoResolveTimeoutException(
+                            "Video timed out after ${resolveTimeoutMs / 1000}s — YouTube refused or did not answer. Audio keeps playing.",
+                        )
+                    } ?: error("Video unavailable — YouTube refused it. Audio keeps playing.")
                     ensureActive()
                     val decoder = decoderFactory(worker).also { decoderToClose = it }
                     decoder.setOutputMaxEdge(if (isCompact) COMPACT_OUTPUT_MAX_EDGE else FULL_OUTPUT_MAX_EDGE)
@@ -281,6 +294,8 @@ internal class DesktopVideoSession(
                 catch (error: Exception) {
                     clearFrame()
                     failed.value = true
+                    failureMessage.value = error.message
+                        ?: "Video unavailable — YouTube refused it. Audio keeps playing."
                     onError(error)
                 } finally {
                     val audioNow = clock.value
@@ -318,6 +333,7 @@ internal class DesktopVideoSession(
         const val COMPACT_OUTPUT_MAX_EDGE = 240
         const val FULL_OUTPUT_MAX_EDGE = 8192
         const val COMPACT_MIN_FRAME_INTERVAL_MS = 50L
+        const val VIDEO_RESOLVE_TIMEOUT_MS = 25_000L
     }
 }
 
@@ -331,11 +347,11 @@ internal object DesktopMusicVideo {
             resolve = { id, height ->
                 withContext(Dispatchers.IO) {
                     DesktopYouTubePlayback.configure()
-                    InnerTubeXResolver.extractVideo(id, height)
+                    StreamResolver.resolveVideo(id, height)
                 }
             },
             decoderFactory = UnifiedVideoEngine::musicDecoder,
-            onError = { DesktopTrackLog.log("music video: ${it.javaClass.simpleName}") },
+            onError = { DesktopTrackLog.log("music video: ${it.javaClass.simpleName}: ${it.message}") },
             enabled = DesktopVideoBeta.enabled,
         )
     }
@@ -353,6 +369,7 @@ internal object DesktopMusicVideo {
     val aspect get() = session.aspect
     val presentation get() = session.presentation
     val failed get() = session.failed
+    val failureMessage get() = session.failureMessage
     fun withFrame(id: String, draw: (VideoFrame) -> Unit) = session.withFrame(id, draw)
     fun attach(id: String, compact: Boolean = false) = session.attach(id, compact)
     fun detach(id: String, compact: Boolean = false) = session.detach(id, compact)
@@ -376,6 +393,7 @@ internal fun DesktopMusicVideoSurface(
 ) {
     val current = DesktopMusicVideo.presentation.collectAsState()
     val failed by DesktopMusicVideo.failed.collectAsState()
+    val failureMessage by DesktopMusicVideo.failureMessage.collectAsState()
     val visible = LocalDesktopPresentationVisible.current
     val dimensions by remember(id, visible, current) {
         derivedStateOf { current.value?.takeIf { visible && it.id == id }?.size }
@@ -402,7 +420,10 @@ internal fun DesktopMusicVideoSurface(
     } else if (failed && visible && showFailure) androidx.compose.foundation.layout.Box(modifier.background(androidx.compose.ui.graphics.Color.Black),
         contentAlignment = androidx.compose.ui.Alignment.Center) {
         androidx.compose.foundation.layout.Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-            androidx.compose.material3.Text("Video unavailable", color = androidx.compose.ui.graphics.Color.White)
+            androidx.compose.material3.Text(
+                failureMessage ?: "Video unavailable — audio keeps playing.",
+                color = androidx.compose.ui.graphics.Color.White,
+            )
             TextButton(onClick = DesktopMusicVideo::retry) { androidx.compose.material3.Text("Retry video") }
         }
     }
