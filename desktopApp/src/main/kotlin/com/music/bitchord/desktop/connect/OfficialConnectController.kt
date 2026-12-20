@@ -5,6 +5,7 @@
 
 package com.music.bitchord.desktop.connect
 
+import com.music.bitchord.desktop.DesktopOfficialConnectKeyVault
 import com.music.bitchord.desktop.DesktopTrackLog
 import com.music.bitchord.desktop.desktopAppDataDir
 import java.time.LocalTime
@@ -63,6 +64,8 @@ data class OfficialConnectSnapshot(
     val diagnostics: List<String> = emptyList(),
     val connectedPeerId: String? = null,
     val connectedPeerName: String? = null,
+    /** Where pairing keys live, for diagnostics. Never contains a key. */
+    val keyCustody: String = "",
     val remote: OfficialConnectRemoteSnapshot = OfficialConnectRemoteSnapshot(),
 ) {
     val connected: Boolean get() = connectedPeerId != null
@@ -84,15 +87,22 @@ interface OfficialConnectPlayerListener {
 }
 
 /**
- * Official Connect controller: controlled discovery while the Connect page
- * is open, pairing, resume, and the sealed bidirectional remote session.
- * With the master toggle off, or the page closed, there is no periodic scan.
+ * Official Connect controller: controlled discovery, pairing, resume, and
+ * the sealed bidirectional remote session.
+ *
+ * Idle behaviour is [OfficialConnectIdlePolicy]: toggle off or no paired
+ * phone means zero network activity; with a paired phone and the page
+ * closed, one scan at start/menu-open then a backoff retry (15s up to
+ * 5m) until found, with no sockets or polling in between. The open page
+ * refreshes every 15s and owns discovery while visible.
  */
 object OfficialConnectController {
-    private const val RECONNECT_RETRY_MS = 15_000L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val store by lazy {
-        OfficialConnectStore(desktopAppDataDir().resolve("official-connect.json"))
+        OfficialConnectStore(
+            desktopAppDataDir().resolve("official-connect.json"),
+            vault = DesktopOfficialConnectKeyVault,
+        )
     }
     private val discovery by lazy { OfficialConnectDiscovery(log = ::log) }
 
@@ -105,7 +115,16 @@ object OfficialConnectController {
     private var activePairTransport: OfficialConnectTransport? = null
     private var link: OfficialConnectLink? = null
     private var linkJob: Job? = null
-    private var reconnectJob: Job? = null
+    private var backgroundRetryJob: Job? = null
+    private var reconnectAttempt: Int = 0
+    private var lastAutomaticScanAtMs: Long = Long.MIN_VALUE / 2
+    private var lastLoggedRemoteState: State? = null
+    private var lastLoggedRemoteSpeaker: OfficialConnectSpeaker? = null
+    private var lastLoggedRemoteAtMs: Long = 0L
+    private var lastNotifiedRemoteState: State? = null
+    private var lastNotifiedRemoteSpeaker: OfficialConnectSpeaker? = null
+    private var lastNotifiedRemoteAtMs: Long = 0L
+    private var lastLoggedQueueSignature: Int? = null
     private var candidatesById: Map<String, OfficialConnectFound> = emptyMap()
     @Volatile private var pageVisible = false
     @Volatile private var manualDisconnectSuppressed = false
@@ -131,6 +150,8 @@ object OfficialConnectController {
         pageVisible = visible
         if (visible && !wasVisible) {
             manualDisconnectSuppressed = false
+            reconnectAttempt = 0
+            cancelBackgroundRetry()
             if (_state.value.enabled && !_state.value.connected) scan()
         } else if (!visible) {
             synchronized(lock) {
@@ -138,6 +159,9 @@ object OfficialConnectController {
                 scanJob = null
             }
             _state.update { it.copy(scanning = false) }
+            // Page closed: back to the quiet backoff retry, if a paired
+            // phone is still missing. No-op when connected/off/manual.
+            scheduleBackgroundRetry()
         }
     }
 
@@ -171,6 +195,8 @@ object OfficialConnectController {
         }
         if (!enabled) {
             manualDisconnectSuppressed = false
+            cancelBackgroundRetry()
+            reconnectAttempt = 0
             val transport = synchronized(lock) {
                 scanJob?.cancel()
                 scanJob = null
@@ -183,7 +209,7 @@ object OfficialConnectController {
             log("connect: disabled by user; discovery and session stopped")
         } else {
             log("connect: enabled by user")
-            if (pageVisible && !_state.value.connected) scan()
+            if (pageVisible && !_state.value.connected) scan() else ensureConnected()
         }
     }
 
@@ -266,14 +292,22 @@ object OfficialConnectController {
     /**
      * Make sure a paired phone session exists, so this computer shows up
      * as a selectable output on the phone without first opening the
-     * Connect page. One controlled scan, no polling: the official
-     * desktop rescans every 12s, which Block 5 will revisit against
-     * full-idle; a dropped session gets one delayed retry below.
+     * Connect page. Called at app start and when the output menu opens.
+     * Automatic scans are coalesced (see [OfficialConnectIdlePolicy]);
+     * if the phone is not found, the backoff background retry takes over
+     * instead of the official desktop's 12s rescan.
      */
     fun ensureConnected() {
-        if (!_state.value.enabled || _state.value.connected) return
-        if (_state.value.pairedPhones.isEmpty()) return
-        if (manualDisconnectSuppressed) return
+        val now = System.currentTimeMillis()
+        val allowed = OfficialConnectIdlePolicy.shouldStartAutomaticScan(
+            enabled = _state.value.enabled,
+            pairedPhoneCount = _state.value.pairedPhones.size,
+            connected = _state.value.connected,
+            manualDisconnectSuppressed = manualDisconnectSuppressed,
+            nowMs = now,
+            lastAutomaticScanAtMs = lastAutomaticScanAtMs,
+        )
+        if (!allowed) return
         scan(autoConnect = true, explicit = false)
     }
 
@@ -335,7 +369,17 @@ object OfficialConnectController {
         if (!_state.value.enabled) return
         synchronized(lock) {
             if (scanJob?.isActive == true || pairJob?.isActive == true) return
-            scanJob = scope.launch { scanNow(autoConnect) }
+            if (!explicit) lastAutomaticScanAtMs = System.currentTimeMillis()
+            scanJob = scope.launch {
+                try {
+                    scanNow(autoConnect)
+                } finally {
+                    // Missed the paired phone with the page closed: the
+                    // backoff retry is the only thing that runs next.
+                    // No-op when connected, page open, off, or manual.
+                    scheduleBackgroundRetry()
+                }
+            }
         }
         if (explicit) log("connect: scan requested")
     }
@@ -379,8 +423,8 @@ object OfficialConnectController {
 
     fun disconnect() {
         manualDisconnectSuppressed = true
-        reconnectJob?.cancel()
-        reconnectJob = null
+        cancelBackgroundRetry()
+        reconnectAttempt = 0
         disconnectInternal("Disconnected. Reconnect when you want.")
         log("connect: disconnected by user")
     }
@@ -417,7 +461,12 @@ object OfficialConnectController {
     fun forget(deviceId: String) {
         scope.launch {
             val connectedId = synchronized(lock) { link?.peer?.id }
-            if (connectedId == deviceId) disconnect()
+            if (connectedId == deviceId) {
+                disconnect()
+                // Forgetting the connected phone is not a manual
+                // disconnect from every other paired phone.
+                manualDisconnectSuppressed = false
+            }
             runCatching { store.forget(deviceId) }
                 .onFailure { log("connect: could not forget $deviceId: ${it.message ?: it.javaClass.simpleName}") }
             _state.update { snapshot ->
@@ -426,8 +475,14 @@ object OfficialConnectController {
                         if (it.id == deviceId) it.copy(paired = false, connected = false) else it
                     },
                     pairedPhones = snapshot.pairedPhones.filter { it.id != deviceId },
+                    keyCustody = store.custodyDescription(),
                     status = "Forgot this phone on this computer. Pair again to reconnect.",
                 )
+            }
+            if (_state.value.pairedPhones.isEmpty()) {
+                cancelBackgroundRetry()
+            } else if (!_state.value.connected) {
+                scheduleBackgroundRetry()
             }
             log("connect: forgot paired phone id=$deviceId (local key removed)")
         }
@@ -453,6 +508,7 @@ object OfficialConnectController {
                     ownName = own.name,
                     ownForm = own.form,
                     pairedPhones = pairedPhoneUis(stored),
+                    keyCustody = store.custodyDescription(stored),
                 )
             }
             val mdns = discovery.browse()
@@ -578,6 +634,24 @@ object OfficialConnectController {
                 log("connect: ${greeting.hello.name} is available; auto-reconnect suppressed after manual disconnect")
                 return greeting.hello.id
             }
+            if (pairedPhone.key.isBlank()) {
+                // Key is in the secret store but it did not provide it
+                // (locked wallet). Keep the pairing; do not forget or
+                // re-pair over it. Unlocking and reopening Connect/menu
+                // retries.
+                greeting.transport.close("key-unavailable")
+                log(
+                    "connect: ${greeting.hello.name} is paired but its key is unavailable " +
+                        "in KWallet/Secret Service; unlock it and try again",
+                )
+                _state.update {
+                    it.copy(
+                        status = "Paired phone found, but its key is locked in " +
+                            "KWallet/Secret Service. Unlock it, then reopen Connect.",
+                    )
+                }
+                return greeting.hello.id
+            }
             val resumed = OfficialConnectHandshake.resume(
                 greeting, pairedPhone.keyBytes(), own, ::log,
             )
@@ -628,6 +702,12 @@ object OfficialConnectController {
             }
 
             val existing = store.phone(greeting.hello.id)
+            if (existing != null && existing.key.isBlank() && greeting.hello.known == true) {
+                throw IllegalStateException(
+                    "Paired phone found, but its key is locked in KWallet/Secret Service. " +
+                        "Unlock it, then try again.",
+                )
+            }
             val session = if (existing != null && greeting.hello.known == true) {
                 OfficialConnectHandshake.resume(greeting, existing.keyBytes(), own, ::log)
             } else {
@@ -661,7 +741,7 @@ object OfficialConnectController {
                                 port = found.port,
                             ),
                         )
-                        log("connect: pairing key saved for ${greeting.hello.name} (file permissions 600)")
+                        log("connect: pairing key saved for ${greeting.hello.name}; ${store.custodyDescription()}")
                     },
                     log = ::log,
                 )
@@ -723,6 +803,13 @@ object OfficialConnectController {
     }
 
     private fun attach(session: OfficialConnectLink, found: OfficialConnectFound) {
+        cancelBackgroundRetry()
+        reconnectAttempt = 0
+        lastLoggedRemoteState = null
+        lastLoggedRemoteSpeaker = null
+        lastNotifiedRemoteState = null
+        lastNotifiedRemoteSpeaker = null
+        lastLoggedQueueSignature = null
         val previous = synchronized(lock) {
             val old = link
             link = session
@@ -738,6 +825,7 @@ object OfficialConnectController {
                 connectedPeerId = session.peer.id,
                 connectedPeerName = session.peer.name,
                 pairedPhones = pairedPhoneUis(store.peek()),
+                keyCustody = store.custodyDescription(),
                 remote = remote,
             )
         }
@@ -782,7 +870,8 @@ object OfficialConnectController {
                         )
                     }
                     log("connect: session with ${session.peer.name} closed (${session.closedReason ?: "closed"})")
-                    scheduleReconnectRetry()
+                    reconnectAttempt = 0
+                    scheduleBackgroundRetry()
                 }
             }
         }
@@ -791,19 +880,40 @@ object OfficialConnectController {
         }
     }
 
+    private fun cancelBackgroundRetry() {
+        backgroundRetryJob?.cancel()
+        backgroundRetryJob = null
+    }
+
     /**
-     * One delayed retry after a dropped session, so reopening the phone
-     * app reconnects without opening the Connect page. Not a poll: if
-     * the phone is still gone, the next scan is page/menu driven.
+     * The only background activity Connect ever does: after a missed
+     * scan or a dropped session, retry finding the paired phone with
+     * backoff (15s, 30s, 1m, 2m, 4m, then every 5m). Between retries
+     * there are no sockets and no polling. Never scheduled when the
+     * toggle is off, no phone is paired, the page is open (it refreshes
+     * itself), a session exists, or the user disconnected manually.
      */
-    private fun scheduleReconnectRetry() {
-        if (!_state.value.enabled || manualDisconnectSuppressed) return
-        if (_state.value.pairedPhones.isEmpty()) return
-        reconnectJob?.cancel()
-        reconnectJob = scope.launch {
-            kotlinx.coroutines.delay(RECONNECT_RETRY_MS)
-            if (_state.value.enabled && !_state.value.connected && !manualDisconnectSuppressed) {
-                log("connect: retrying paired phone connection after session drop")
+    private fun scheduleBackgroundRetry() {
+        val allowed = OfficialConnectIdlePolicy.shouldScheduleBackgroundRetry(
+            enabled = _state.value.enabled,
+            pairedPhoneCount = _state.value.pairedPhones.size,
+            connected = _state.value.connected,
+            manualDisconnectSuppressed = manualDisconnectSuppressed,
+            pageVisible = pageVisible,
+        )
+        if (!allowed) return
+        if (backgroundRetryJob?.isActive == true) return
+        val delayMs = OfficialConnectIdlePolicy.reconnectDelayMs(reconnectAttempt)
+        reconnectAttempt++
+        log("connect: paired phone not found; next quiet retry in ${delayMs / 1_000}s")
+        backgroundRetryJob = scope.launch {
+            kotlinx.coroutines.delay(delayMs)
+            backgroundRetryJob = null
+            if (_state.value.enabled && !_state.value.connected &&
+                !manualDisconnectSuppressed && !pageVisible &&
+                _state.value.pairedPhones.isNotEmpty()
+            ) {
+                log("connect: quiet retry looking for paired phone")
                 scan(autoConnect = true, explicit = false)
             }
         }
@@ -812,22 +922,62 @@ object OfficialConnectController {
     private fun onSessionMessage(peer: Hello, message: OfficialConnectMessage) {
         when (message) {
             is State -> {
+                // The phone publishes state ~4x/s even as remote. Session
+                // logic always sees it, but log lines, snapshot updates
+                // and bridge notifications follow the idle policy:
+                // meaningful changes at once, position-only at 1/s for
+                // the bridge and one summary line a minute in the log.
+                val now = System.currentTimeMillis()
                 val snapshot = synchronized(sessionLogic) {
-                    sessionLogic.onRemoteState(message, System.currentTimeMillis())
+                    sessionLogic.onRemoteState(message, now)
                 }
-                _state.update { it.copy(remote = snapshot) }
-                playerListener?.onOfficialRemote(snapshot)
-                log(
-                    "connect: ${peer.name}: state active=${message.active} playing=${message.playing} " +
-                        "track=${message.track?.title ?: "-"} position=${message.positionMs}ms " +
-                        "speaker=${snapshot.speaker}",
-                )
+                val normalized = snapshot.state ?: message
+                if (OfficialConnectIdlePolicy.shouldLogRemoteState(
+                        lastLoggedRemoteState,
+                        lastLoggedRemoteSpeaker,
+                        normalized,
+                        snapshot.speaker,
+                        now,
+                        lastLoggedRemoteAtMs,
+                    )
+                ) {
+                    lastLoggedRemoteState = normalized
+                    lastLoggedRemoteSpeaker = snapshot.speaker
+                    lastLoggedRemoteAtMs = now
+                    log(
+                        "connect: ${peer.name}: state active=${normalized.active} " +
+                            "playing=${normalized.playing} " +
+                            "track=${normalized.track?.title ?: "-"} " +
+                            "position=${normalized.positionMs}ms speaker=${snapshot.speaker}",
+                    )
+                }
+                if (OfficialConnectIdlePolicy.shouldNotifyRemoteState(
+                        lastNotifiedRemoteState,
+                        lastNotifiedRemoteSpeaker,
+                        normalized,
+                        snapshot.speaker,
+                        now,
+                        lastNotifiedRemoteAtMs,
+                    )
+                ) {
+                    lastNotifiedRemoteState = normalized
+                    lastNotifiedRemoteSpeaker = snapshot.speaker
+                    lastNotifiedRemoteAtMs = now
+                    _state.update { it.copy(remote = snapshot) }
+                    playerListener?.onOfficialRemote(snapshot)
+                }
             }
             is Queue -> {
                 val snapshot = synchronized(sessionLogic) { sessionLogic.onRemoteQueue(message) }
-                _state.update { it.copy(remote = snapshot) }
-                playerListener?.onOfficialRemote(snapshot)
-                log("connect: ${peer.name}: queue ${message.tracks.size} track(s), index=${message.index}")
+                val signature = message.tracks.fold(message.index) { acc, track ->
+                    acc * 31 + track.id.hashCode()
+                }
+                if (signature != lastLoggedQueueSignature) {
+                    lastLoggedQueueSignature = signature
+                    _state.update { it.copy(remote = snapshot) }
+                    playerListener?.onOfficialRemote(snapshot)
+                    log("connect: ${peer.name}: queue ${message.tracks.size} track(s), index=${message.index}")
+                }
             }
             is Control -> {
                 val accepted = synchronized(sessionLogic) { sessionLogic.canApplyControl() }
@@ -897,8 +1047,8 @@ object OfficialConnectController {
             }
             is OfficialConnectError ->
                 log("connect: ${peer.name}: error ${message.code} ${message.message ?: ""}".trim())
-            is Ping -> log("connect: ${peer.name}: ping")
-            is Pong -> log("connect: ${peer.name}: pong")
+            // Keepalive frames are not news; logging them is pure spam.
+            is Ping, is Pong -> Unit
             is Ready -> log("connect: ${peer.name}: ready")
             is Favorite -> log("connect: ${peer.name}: favorite ignored for now")
             is AddonsRequest, is Addons -> log("connect: ${peer.name}: addons ignored for now")
@@ -969,6 +1119,9 @@ object OfficialConnectController {
             ownForm = OfficialConnectStore.normalizeForm(stored?.deviceForm),
             devices = if (enabled) devices else emptyList(),
             pairedPhones = pairedPhoneUis(stored),
+            keyCustody = OfficialConnectStore(
+                desktopAppDataDir().resolve("official-connect.json"),
+            ).custodyDescription(stored),
             status = if (enabled) {
                 "Looking for phones on this network…"
             } else {

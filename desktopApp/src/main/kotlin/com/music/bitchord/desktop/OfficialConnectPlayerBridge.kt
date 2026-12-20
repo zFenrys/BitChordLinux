@@ -65,6 +65,13 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
     private var stash: LocalStash? = null
     private var conflictLogged: Boolean = false
     private var lastAdoptedUpcomingIds: List<String>? = null
+    // Wire-queue cache: the publish loop ticks every 250ms, but the queue
+    // window only changes when the live queue object, track, or duration
+    // does. Rebuilding 171 track frames per tick is pure waste.
+    private var cachedLiveQueue: DesktopQueue? = null
+    private var cachedWireQueue: Queue? = null
+    private var cachedWireSongId: String? = null
+    private var cachedWireDurationMs: Long = -1L
 
     private data class LocalStash(
         val queue: DesktopQueue,
@@ -508,17 +515,29 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
             shuffle = service.shuffleState.value,
             rate = service.rateState.value.takeIf { it.isFinite() && it > 0f } ?: 1f,
         )
-        val playable = queue.songs.withIndex()
-            .filter { (_, item) -> item.localPath == null && item.localUri == null }
-        val mappedIndex = playable.indexOfFirst { it.index == queue.index }
-        val wireQueue = if (mappedIndex >= 0) {
-            officialConnectQueueWindow(playable.map { it.value }, mappedIndex) { item ->
-                item.toOfficialTrack(
-                    if (item.videoId == song?.videoId) durationMs else parseDurationTextMs(item.durationText) ?: 0L,
-                )
-            }
+        val wireQueue = if (queue === cachedLiveQueue &&
+            song?.videoId == cachedWireSongId &&
+            durationMs == cachedWireDurationMs
+        ) {
+            cachedWireQueue
         } else {
-            null
+            val playable = queue.songs.withIndex()
+                .filter { (_, item) -> item.localPath == null && item.localUri == null }
+            val mappedIndex = playable.indexOfFirst { it.index == queue.index }
+            val built = if (mappedIndex >= 0) {
+                officialConnectQueueWindow(playable.map { it.value }, mappedIndex) { item ->
+                    item.toOfficialTrack(
+                        if (item.videoId == song?.videoId) durationMs else parseDurationTextMs(item.durationText) ?: 0L,
+                    )
+                }
+            } else {
+                null
+            }
+            cachedLiveQueue = queue
+            cachedWireQueue = built
+            cachedWireSongId = song?.videoId
+            cachedWireDurationMs = durationMs
+            built
         }
         return state to wireQueue
     }
