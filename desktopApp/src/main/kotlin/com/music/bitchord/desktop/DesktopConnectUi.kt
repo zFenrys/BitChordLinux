@@ -127,6 +127,8 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
                 }
             }
 
+            OfficialConnectTestCard()
+
             // Enable toggle & live status
             Column(
                 Modifier
