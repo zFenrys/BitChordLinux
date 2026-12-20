@@ -20,8 +20,11 @@ class DesktopUpdateReliabilityTest {
     @Test fun semanticIdentifiersKeepTheirOrderingAndRejectInvalidVersions() {
         assertTrue(DesktopUpdateChecker.isNewer("1.8.5-x2", "1.8.5-x10"))
         assertTrue(DesktopUpdateChecker.isNewer("1.8.5-beta10", "1.8.5-beta2"))
-        for (invalid in listOf("01.8.5", "1.08.5", "1.8.05", "1.8.5.1", "1.8.5-beta.01", "1.8.5-a..b", "1.8.5+"))
+        for (invalid in listOf("01.8.5", "1.08.5", "1.8.05", "1.8.5-beta.01", "1.8.5-a..b", "1.8.5+"))
             assertNull(DesktopUpdateVersion.parse(invalid), invalid)
+        // Fork versions carry a fourth counter: 1.10.4.2 is base 1.10.4, fork build 2.
+        assertTrue(DesktopUpdateChecker.isNewer("1.10.4.1", "1.10.4.2"))
+        assertTrue(DesktopUpdateChecker.isNewer("1.10.4.2", "1.10.5"))
         assertEquals(0, DesktopUpdateVersion.parse("1.8.5+abc")!!.compareTo(DesktopUpdateVersion.parse("1.8.5+xyz")!!))
     }
 
