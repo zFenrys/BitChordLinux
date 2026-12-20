@@ -186,6 +186,31 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
             DesktopTrackLog.log("connect: load ignored; no playable tracks")
             return
         }
+        // The phone selecting this computer as output while music is
+        // already playing here is a controller attaching, not a handoff:
+        // its Load carries a paused copy of the queue and applying it
+        // stopped (and reloaded) the playing track. Keep playing and
+        // publish the local state so the phone mirrors what is on.
+        // A Load that is actually playing a different track is a real
+        // handoff and still lands.
+        val engineState = service.engine.state.value
+        val loadTrackId = tracks.getOrNull(load.index.coerceIn(tracks.indices))?.id
+        if (lastSpeaker != OfficialConnectSpeaker.PHONE && service.engine.playingOrStarting &&
+            (!load.playing || loadTrackId == engineState.song?.videoId)
+        ) {
+            lastSpeaker = OfficialConnectSpeaker.DESKTOP
+            defaultTakeoverAttempted = true
+            explicitPhoneChoice = false
+            DesktopTrackLog.log(
+                "connect: phone attached as controller; desktop keeps playing " +
+                    "'${engineState.song?.title}' uninterrupted",
+            )
+            scope.launch {
+                delay(120L)
+                publishLocal(force = true)
+            }
+            return
+        }
         // Keep the desktop's own queue underneath: if the phone later
         // takes playback back and then disconnects, it is restored.
         // While the phone was speaker the stash already holds it.
