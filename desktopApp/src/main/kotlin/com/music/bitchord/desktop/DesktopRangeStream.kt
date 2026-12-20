@@ -28,6 +28,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicLong
 
 /** Reads/caches bounded windows. FFmpeg's native HTTP remains responsible for HLS/DASH/add-ons. */
 internal class DesktopRangeStream(
@@ -52,6 +53,7 @@ internal class DesktopRangeStream(
     private var window = ByteArray(0)
     private var windowStart = -1L
     private var prefetchedStart = -1L
+    private val bytesReceived = AtomicLong(0)
     private var prefetchFuture: CompletableFuture<RangeResponse?>? = null
     private val rangeClient: OkHttpClient by lazy {
         Http.client.newBuilder()
@@ -200,6 +202,7 @@ internal class DesktopRangeStream(
                 return null
             } catch (_: TimeoutException) {
                 callFuture.cancel(true)
+                DesktopTrackLog.log("range timeout: ${bytesReceived.get()} bytes received before stall (window=$windowBytes)")
                 if (attempt == 1) failure = SocketTimeoutException("Audio range body timed out")
             } catch (e: ExecutionException) {
                 if (unsupportedRange) return null
@@ -221,7 +224,7 @@ internal class DesktopRangeStream(
             override fun onResponse(call: Call, response: Response) {
                 try {
                     response.use { res ->
-                        val bodyBytes = readBoundedBytes(res, windowBytes) { unsupportedRange = true }
+                        val bodyBytes = readBoundedBytes(res, windowBytes, bytesReceived) { unsupportedRange = true }
                         future.complete(
                             RangeResponse(
                                 statusCode = res.code,
@@ -252,7 +255,7 @@ internal class DesktopRangeStream(
         const val DEFAULT_WINDOW = 512 * 1024
 
         /** Cancels oversized/ignored range responses before they can allocate a whole track. */
-        private fun readBoundedBytes(response: Response, limit: Int, onOversize: () -> Unit): ByteArray {
+        private fun readBoundedBytes(response: Response, limit: Int, received: AtomicLong, onOversize: () -> Unit): ByteArray {
             val stream = response.body?.byteStream() ?: return ByteArray(0)
             val buffer = ByteArrayOutputStream()
             val chunk = ByteArray(16 * 1024)
@@ -265,6 +268,7 @@ internal class DesktopRangeStream(
                         throw IOException("range response exceeded window")
                     }
                     buffer.write(chunk, 0, read)
+                    received.addAndGet(read.toLong())
                 }
             }
             return buffer.toByteArray()
