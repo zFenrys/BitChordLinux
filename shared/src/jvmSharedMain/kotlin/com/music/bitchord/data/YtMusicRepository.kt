@@ -527,6 +527,16 @@ object YtMusicRepository {
             }.awaitAll()
         }
         for ((query, candidates) in searches) {
+            // The same upload, returned by video search as a video row, is
+            // proof enough: some clips sit in the queue flagged as songs
+            // (square thumbnail, no watch flag), so the matcher never sees
+            // them and the switch refuses a clip that plainly exists. A
+            // catalogue art track comes back flagged as a song, so this
+            // cannot resurrect the square-cover fallback.
+            candidates.firstOrNull { it.videoId == song.videoId && it.isVideo }?.let { match ->
+                Log.d(TAG, "video switch: '${song.title}' is its own video upload ($query)")
+                return match.copy(isVideo = true, isVideoOrigin = true, isAudioOnlyVideo = false)
+            }
             TrackMatcher.bestVideoForExplicitSwitch(candidates, target)?.let { match ->
                 Log.d(TAG, "video switch: '${song.title}' -> '${match.title}' ($query)")
                 // A same-id row is this upload presented as video, not a

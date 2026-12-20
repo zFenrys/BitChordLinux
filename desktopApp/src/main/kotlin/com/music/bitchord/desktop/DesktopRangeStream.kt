@@ -192,7 +192,11 @@ internal class DesktopRangeStream(
     private fun fetchRange(request: Request): RangeResponse? {
         repeat(2) { attempt ->
             if (cancelled() || Thread.currentThread().isInterrupted) return null
-            val callFuture = enqueueRange(request)
+            // A stalled body often sits on a pooled connection the CDN has
+            // throttled; the retry must not reuse it.
+            val attemptRequest = if (attempt == 0) request
+                else request.newBuilder().header("Connection", "close").build()
+            val callFuture = enqueueRange(attemptRequest)
             try {
                 val response = callFuture.get(requestTimeoutMs, TimeUnit.MILLISECONDS)
                 if (attempt == 1 || response.statusCode !in 502..504) return response

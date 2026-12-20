@@ -3828,10 +3828,14 @@ internal fun BitChordDesktopApp(
         if (!videoBetaEnabled || song.localUri != null || song.localPath != null ||
             song.isAudioOnlyVideo || phoneRemote.active ||
             DesktopListenTogether.state.value.inParty) return@LaunchedEffect
+        // Music-only mode never opens video for following tracks, so
+        // warming a video counterpart there only spends network and can
+        // cache a pairing the mode would refuse anyway.
+        if (!song.isVideo && DesktopContentPreferences.preferMusicOnly) return@LaunchedEffect
         val cached = if (song.isVideo) YtMusicRepository.cachedAudioVersion(song.videoId)
             else YtMusicRepository.cachedVideoVersion(song.videoId)
         if (cached != null) return@LaunchedEffect
-        delay(1_500L)
+        delay(300L)
         withContext(Dispatchers.IO) {
             runCatching {
                 if (song.isVideo) YtMusicRepository.resolveAudio(song)
