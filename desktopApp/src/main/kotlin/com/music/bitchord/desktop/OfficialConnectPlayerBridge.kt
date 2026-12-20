@@ -20,7 +20,7 @@ import com.music.bitchord.desktop.connect.OfficialConnectTrack
 import com.music.bitchord.desktop.connect.Queue
 import com.music.bitchord.desktop.connect.Release
 import com.music.bitchord.desktop.connect.State
-import com.music.bitchord.desktop.connect.officialConnectLoadFrom
+import com.music.bitchord.desktop.connect.officialLoadFrom
 import com.music.bitchord.desktop.connect.officialConnectQueueWindow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -236,7 +236,7 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
         if (!snapshot.connected) return false
         if (snapshot.speaker == OfficialConnectSpeaker.PHONE) return true
         val (state, queue) = localSnapshot(service)
-        val load = officialConnectLoadFrom(state, queue) ?: run {
+        val load = officialLoadFrom(state, queue) ?: run {
             DesktopTrackLog.log("connect: cannot pass to phone; nothing portable is loaded")
             return false
         }
@@ -275,7 +275,7 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
             } else {
                 remoteState.positionMs
             }
-            officialConnectLoadFrom(remoteState.copy(positionMs = estimated), remote.queue)
+            officialLoadFrom(remoteState.copy(positionMs = estimated), remote.queue)
         } else {
             null
         }
