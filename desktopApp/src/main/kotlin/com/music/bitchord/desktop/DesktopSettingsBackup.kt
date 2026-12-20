@@ -28,6 +28,9 @@ internal object DesktopSettingsBackup {
         "connect_host_id",
         "connect_paired_clients",
         "connect_pin_hash",
+        "spotify_spdc_token",
+        "custom_scrobble_token",
+        "listen_together_token",
     )
 
     private val SECRET_OR_LOCAL_PREFIXES = listOf(
@@ -35,6 +38,7 @@ internal object DesktopSettingsBackup {
         "first_run_install_v2_",
         "connect_",
         "drive_backup_",
+        "drive_refresh_token",
     )
 
     @Serializable

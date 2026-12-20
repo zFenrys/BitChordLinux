@@ -55,9 +55,6 @@ import java.util.Locale
  * as outputs, its party, its translation client. The window keeps the few
  * pieces of live state it owns ([volumeLevel], [pipelineDialog]) up to date.
  */
-/** Spotify clips belong to Now Playing Details, never the shared/fullscreen player. */
-internal fun DesktopCanvasArtwork?.toSharedPlayerCanvas(): CanvasArtwork? =
-    this?.takeUnless { it.source == DesktopCanvasSource.SPOTIFY }?.toShared()
 
 internal object DesktopPlayerHost : PlayerHost {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

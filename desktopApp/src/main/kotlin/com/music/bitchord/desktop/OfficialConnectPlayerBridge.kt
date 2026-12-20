@@ -124,6 +124,8 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
         restoreStash()
         resetDefaultSpeakerPolicy()
         lastSpeaker = OfficialConnectSpeaker.NONE
+        lastAdoptedUpcomingIds = null
+        conflictLogged = false
         this.service = null
     }
 
@@ -154,6 +156,7 @@ internal object OfficialConnectPlayerBridge : OfficialConnectPlayerListener {
             }
             lastSpeaker = OfficialConnectSpeaker.NONE
             conflictLogged = false
+            lastAdoptedUpcomingIds = null
             DesktopTrackLog.log("connect: player bridge detached${peer?.let { " from ${it.name}" } ?: ""}")
         }
     }

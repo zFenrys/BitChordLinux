@@ -161,14 +161,14 @@ object OfficialConnectCrypto {
 
     // ---- Primitives -------------------------------------------------------------------
 
-    fun hmac(key: ByteArray, data: ByteArray): ByteArray =
+    private fun hmac(key: ByteArray, data: ByteArray): ByteArray =
         Mac.getInstance("HmacSHA256").run {
             init(SecretKeySpec(key, "HmacSHA256"))
             doFinal(data)
         }
 
     /** RFC 5869, as Node's `hkdfSync('sha256', …)`. An empty salt is 32 zero bytes. */
-    fun hkdf(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray {
+    private fun hkdf(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray {
         val prk = hmac(if (salt.isEmpty()) ByteArray(32) else salt, ikm)
         val out = ByteArray(length)
         var previous = ByteArray(0)

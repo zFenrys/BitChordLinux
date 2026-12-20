@@ -16,6 +16,13 @@ class DesktopUpdateCheckerTest {
         for ((a,b) in listOf("1.9.0" to "1.8.99", "1.8.3" to "1.8.3-rc.9", "1.8.3-beta10" to "1.8.3-beta2", "1.8.3-beta.2" to "1.8.3-alpha.9", "1.8.3-rc.1" to "1.8.3-beta.9")) assertTrue(newer(a,b), "$a > $b")
         for ((a,b) in listOf("1.8.3+build2" to "1.8.3+build1", "1.8.3-beta.1" to "1.8.3", "unknown" to "1.8.3", "1.8.3" to "dev-test", "1.8.3" to "1.8.3", "1.8.2" to "1.8.3")) assertFalse(newer(a,b), "$a must not update $b")
     }
+    @Test fun forkFourComponentVersionsOrderAndUpdate() {
+        val newer = DesktopUpdateChecker::isNewer
+        assertTrue(newer("1.10.4.2", "1.10.4.1"))
+        assertTrue(newer("1.10.4.1", "1.10.4"))
+        assertFalse(newer("1.10.4.2-test.17.b90d4b1", "1.10.4.2"))
+        assertFalse(newer("1.10.4.2", "1.10.4.2"))
+    }
     @Test fun installationFormatTakesPriorityOverDistro() {
         fun detect(os: String="Linux", cpu: String="amd64", image: String?=null, portable: Boolean=false, installed: Boolean=false, owner: String="") = UpdateInstallation.classify(os,cpu,image,portable,installed,owner).format
         assertEquals(UpdateFormat.APPIMAGE, detect(image="/home/me/BitChord.AppImage", owner="pacman"))

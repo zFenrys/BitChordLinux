@@ -3328,14 +3328,6 @@ class DesktopPlaybackEngine internal constructor(
         if (thread != null) commands += Command.Reconfigure
     }
 
-    internal fun setAsioDevice(deviceId: String) {
-        if (asioDevice == deviceId) return
-        asioDevice = deviceId
-        DesktopAudioOutputSettings.resetFallbackNotice()
-        if (thread != null && outputMode == DesktopOutputMode.ASIO) {
-            commands += Command.Reconfigure
-        }
-    }
 
     internal fun setBitPerfect(enabled: Boolean) {
         if (bitPerfectMode == enabled) return

@@ -33,7 +33,6 @@ data class OfficialConnectDeviceUi(
     val via: OfficialConnectVia,
     val paired: Boolean,
     val connected: Boolean,
-    val knownByPhone: Boolean? = null,
 )
 
 data class OfficialConnectPairedPhoneUi(
@@ -633,13 +632,19 @@ object OfficialConnectController {
                 return greeting.hello.id
             }
             if (greeting.hello.known != true) {
+                // Hello is unauthenticated and the phone id is public in
+                // mDNS: never delete a pairing on its word alone, or any
+                // LAN device could spoof the id and wipe the local key.
+                // Keep the pairing; the user can re-pair (Connect button)
+                // or Forget explicitly.
                 greeting.transport.close("unpaired")
-                store.forget(greeting.hello.id)
-                upsertDevice(found, greeting.hello, paired = false, connected = false)
-                _state.update { snapshot ->
-                    snapshot.copy(pairedPhones = snapshot.pairedPhones.filter { it.id != greeting.hello.id })
+                _state.update {
+                    it.copy(
+                        status = "${greeting.hello.name} does not recognise this computer. " +
+                            "Use Connect to pair again, or Forget to remove it.",
+                    )
                 }
-                log("connect: ${greeting.hello.name} forgot this computer; local key removed, pair again")
+                log("connect: ${greeting.hello.name} says it does not know this computer; pairing kept")
                 return greeting.hello.id
             }
             if (!autoConnect) {
@@ -1084,7 +1089,6 @@ object OfficialConnectController {
             via = found.via,
             paired = paired,
             connected = connected,
-            knownByPhone = hello.known,
         )
         _state.update { snapshot ->
             val others = snapshot.devices.filter { it.id != hello.id }

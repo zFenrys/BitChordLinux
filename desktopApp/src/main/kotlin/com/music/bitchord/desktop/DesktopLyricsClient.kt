@@ -74,7 +74,8 @@ object DesktopLyricsClient {
         // the feature being off.
         if (asked.isEmpty()) return Result.failure(IllegalStateException("No lyrics sources are enabled"))
 
-        val cacheKey = "${song.videoId}|$durationMs|${only.orEmpty()}"
+        val prioritize = persistence.boolean(KEY_PRIORITIZE_SYLLABLES, false)
+        val cacheKey = "${song.videoId}|$durationMs|${only.orEmpty()}|${asked.joinToString(",")}|$prioritize"
         cache[cacheKey]?.takeIf { System.currentTimeMillis() - it.createdAt < CACHE_TTL_MS }?.let { return it.result }
 
         // A downloaded or local file carries its own words; asking servers for a string already
@@ -91,7 +92,7 @@ object DesktopLyricsClient {
                 album = song.albumName,
                 sources = asked.toSet(),
                 order = asked,
-                prioritizeSyllableSync = persistence.boolean(KEY_PRIORITIZE_SYLLABLES, false),
+                prioritizeSyllableSync = prioritize,
             )
             if (found == null) {
                 Result.failure(IllegalStateException("Lyrics unavailable"))
@@ -99,7 +100,12 @@ object DesktopLyricsClient {
                 Result.success(DesktopLyrics(found.source.label, found.lines))
             }
         }
-        cache[cacheKey] = Cached(System.currentTimeMillis(), result)
+        // Only successes are cached: a transient network failure must not
+        // mean "no lyrics" for the whole TTL. Bound the map as well.
+        if (result.isSuccess) {
+            if (cache.size >= 200) cache.clear()
+            cache[cacheKey] = Cached(System.currentTimeMillis(), result)
+        }
         return result
     }
 

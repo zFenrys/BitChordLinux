@@ -361,9 +361,6 @@ internal object PhoneConnectController {
         pairInternal(host, port, pin = "", mode = ConnectProtocol.PAIR_MODE_PROMPT, nameHint = nameHint, expectedFingerprint = expectedFingerprint)
     }
 
-    fun pairWithPin(host: String, port: Int, pin: String, nameHint: String? = null, expectedFingerprint: String? = null) {
-        pairInternal(host, port, pin = pin.filter(Char::isDigit), mode = ConnectProtocol.PAIR_MODE_PIN, nameHint = nameHint, expectedFingerprint = expectedFingerprint)
-    }
 
     private fun pairInternal(
         host: String,
@@ -959,9 +956,6 @@ internal object PhoneConnectController {
         }
     }
 
-    fun clearError() {
-        _state.update { it.copy(error = null) }
-    }
 
     // ---- Transport commands sent from Desktop UI -> Phone -----------------------
 
