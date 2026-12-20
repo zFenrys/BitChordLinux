@@ -461,7 +461,10 @@ object TrackMatcher {
             val tailIsPackaging = tailWords.all {
                 it in setOf("music", "clip", "video", "audio", "official", "full", "mv", "pv")
             }
-            if (quotedIsCjk && tailIsPackaging && (head.isBlank() || isArtistName(head, artist))) {
+            if (quotedIsCjk && tailIsPackaging &&
+                (head.isBlank() || isArtistName(head, artist) ||
+                    head.any { it.code > 0x2FFF })
+            ) {
                 classify(head, versions, context)
                 classify(match.groupValues[3], versions, context)
                 text = quoted
