@@ -43,6 +43,16 @@ import kotlinx.coroutines.swing.Swing
 import org.jetbrains.compose.resources.painterResource
 
 fun main(args: Array<String>) {
+    // AWT otherwise reports the generic "java-lang-Thread" window class, so
+    // KDE cannot match the running window to the pinned launcher icon and
+    // shows a duplicate taskbar entry. Name the class after the desktop
+    // file (bitchord.desktop) before any window exists.
+    runCatching {
+        val toolkit = java.awt.Toolkit.getDefaultToolkit()
+        val field = toolkit.javaClass.getDeclaredField("awtAppClassName")
+        field.isAccessible = true
+        field.set(toolkit, "bitchord")
+    }
     if ("--potoken-helper" in args) {
         kotlin.system.exitProcess(DesktopPoTokenHelperMain.run())
     }
