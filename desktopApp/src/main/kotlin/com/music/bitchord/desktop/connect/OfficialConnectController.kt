@@ -75,6 +75,12 @@ interface OfficialConnectPlayerListener {
     fun onOfficialSessionDisconnected(peer: Hello?)
     fun onOfficialRemote(snapshot: OfficialConnectRemoteSnapshot)
     fun onOfficialControl(control: Control)
+
+    /** Phone handed playback over: play this queue here, phone is remote. */
+    fun onOfficialLoad(load: Load)
+
+    /** Phone explicitly took playback back: stop being the speaker. */
+    fun onOfficialRelease(release: Release)
 }
 
 /**
@@ -83,6 +89,7 @@ interface OfficialConnectPlayerListener {
  * With the master toggle off, or the page closed, there is no periodic scan.
  */
 object OfficialConnectController {
+    private const val RECONNECT_RETRY_MS = 15_000L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val store by lazy {
         OfficialConnectStore(desktopAppDataDir().resolve("official-connect.json"))
@@ -98,6 +105,7 @@ object OfficialConnectController {
     private var activePairTransport: OfficialConnectTransport? = null
     private var link: OfficialConnectLink? = null
     private var linkJob: Job? = null
+    private var reconnectJob: Job? = null
     private var candidatesById: Map<String, OfficialConnectFound> = emptyMap()
     @Volatile private var pageVisible = false
     @Volatile private var manualDisconnectSuppressed = false
@@ -255,6 +263,69 @@ object OfficialConnectController {
         }
     }
 
+    /**
+     * Make sure a paired phone session exists, so this computer shows up
+     * as a selectable output on the phone without first opening the
+     * Connect page. One controlled scan, no polling: the official
+     * desktop rescans every 12s, which Block 5 will revisit against
+     * full-idle; a dropped session gets one delayed retry below.
+     */
+    fun ensureConnected() {
+        if (!_state.value.enabled || _state.value.connected) return
+        if (_state.value.pairedPhones.isEmpty()) return
+        if (manualDisconnectSuppressed) return
+        scan(autoConnect = true, explicit = false)
+    }
+
+    /**
+     * Hand playback to the phone (desktop output menu: play on phone).
+     * The phone becomes speaker; this computer mirrors and controls it.
+     */
+    fun sendLoad(load: Load): Boolean {
+        if (!_state.value.enabled) return false
+        val current = synchronized(lock) { link } ?: return false
+        val clean = sanitizeOfficialLoad(load) ?: run {
+            log("connect: load to ${current.peer.name} refused; current track is not portable")
+            return false
+        }
+        val snapshot = synchronized(sessionLogic) { sessionLogic.onLoadSent() }
+        _state.update { it.copy(remote = snapshot) }
+        playerListener?.onOfficialRemote(snapshot)
+        scope.launch {
+            runCatching { current.send(clean) }
+                .onSuccess {
+                    log("connect: load/handoff sent to ${current.peer.name}; phone is the speaker")
+                }
+                .onFailure {
+                    log("connect: could not send load: ${it.message ?: it.javaClass.simpleName}")
+                }
+        }
+        return true
+    }
+
+    /**
+     * Take playback back from the phone (desktop output menu: play here).
+     * Mirrors PcSpeaker.stop on the phone: Release first, then the
+     * receiver resumes at the handed-over place.
+     */
+    fun sendRelease(): Boolean {
+        if (!_state.value.enabled) return false
+        val current = synchronized(lock) { link } ?: return false
+        val snapshot = synchronized(sessionLogic) { sessionLogic.onReleaseSent() }
+        _state.update { it.copy(remote = snapshot) }
+        playerListener?.onOfficialRemote(snapshot)
+        scope.launch {
+            runCatching { current.send(Release(stop = true)) }
+                .onSuccess {
+                    log("connect: release sent to ${current.peer.name}; this computer is the speaker")
+                }
+                .onFailure {
+                    log("connect: could not send release: ${it.message ?: it.javaClass.simpleName}")
+                }
+        }
+        return true
+    }
+
     fun scan() {
         manualDisconnectSuppressed = false
         scan(autoConnect = true, explicit = true)
@@ -308,6 +379,8 @@ object OfficialConnectController {
 
     fun disconnect() {
         manualDisconnectSuppressed = true
+        reconnectJob?.cancel()
+        reconnectJob = null
         disconnectInternal("Disconnected. Reconnect when you want.")
         log("connect: disconnected by user")
     }
@@ -687,7 +760,15 @@ object OfficialConnectController {
                     }
                 }
                 if (stillCurrent) {
+                    val wasDesktopSpeaker =
+                        sessionLogic.snapshot.speaker == OfficialConnectSpeaker.DESKTOP
                     synchronized(sessionLogic) { sessionLogic.onDisconnected() }
+                    if (wasDesktopSpeaker) {
+                        log(
+                            "connect: session ended while this computer is speaker; " +
+                                "local playback keeps playing",
+                        )
+                    }
                     playerListener?.onOfficialSessionDisconnected(session.peer)
                     _state.update { snapshot ->
                         snapshot.copy(
@@ -701,11 +782,30 @@ object OfficialConnectController {
                         )
                     }
                     log("connect: session with ${session.peer.name} closed (${session.closedReason ?: "closed"})")
+                    scheduleReconnectRetry()
                 }
             }
         }
         synchronized(lock) {
             if (link === session) linkJob = job else job.cancel()
+        }
+    }
+
+    /**
+     * One delayed retry after a dropped session, so reopening the phone
+     * app reconnects without opening the Connect page. Not a poll: if
+     * the phone is still gone, the next scan is page/menu driven.
+     */
+    private fun scheduleReconnectRetry() {
+        if (!_state.value.enabled || manualDisconnectSuppressed) return
+        if (_state.value.pairedPhones.isEmpty()) return
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            kotlinx.coroutines.delay(RECONNECT_RETRY_MS)
+            if (_state.value.enabled && !_state.value.connected && !manualDisconnectSuppressed) {
+                log("connect: retrying paired phone connection after session drop")
+                scan(autoConnect = true, explicit = false)
+            }
         }
     }
 
@@ -738,8 +838,47 @@ object OfficialConnectController {
                     log("connect: ${peer.name}: control ${message.action} ignored (phone is speaker)")
                 }
             }
-            is Load -> log("connect: ${peer.name}: load/handoff ignored until Block 4")
-            is Release -> log("connect: ${peer.name}: release ignored until Block 4")
+            is Load -> {
+                val clean = sanitizeOfficialLoad(message)
+                if (clean == null) {
+                    // Official semantics: answer unplayable, keep the
+                    // session; the phone stops being remote and resumes.
+                    log("connect: ${peer.name}: load refused, current track not portable; answering unplayable")
+                    val current = synchronized(lock) { link }
+                    if (current != null) {
+                        scope.launch {
+                            runCatching {
+                                current.send(
+                                    OfficialConnectError(
+                                        code = "unplayable",
+                                        message = "This track cannot play on this computer.",
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val snapshot = synchronized(sessionLogic) { sessionLogic.onLoad(clean) }
+                    _state.update { it.copy(remote = snapshot) }
+                    log(
+                        "connect: ${peer.name}: load/handoff ${message.tracks.size} track(s), " +
+                            "index=${message.index}, position=${message.positionMs}ms, " +
+                            "playing=${message.playing}; this computer is the speaker, phone is remote",
+                    )
+                    playerListener?.onOfficialLoad(clean)
+                    playerListener?.onOfficialRemote(snapshot)
+                }
+            }
+            is Release -> {
+                val snapshot = synchronized(sessionLogic) { sessionLogic.onRelease() }
+                _state.update { it.copy(remote = snapshot) }
+                log(
+                    "connect: ${peer.name}: release (stop=${message.stop}); " +
+                        "phone took playback back, this computer stops being speaker",
+                )
+                playerListener?.onOfficialRelease(message)
+                playerListener?.onOfficialRemote(snapshot)
+            }
             is DeviceInfo -> {
                 val snapshot = synchronized(sessionLogic) { sessionLogic.onPeerRenamed(message.name) }
                 _state.update {

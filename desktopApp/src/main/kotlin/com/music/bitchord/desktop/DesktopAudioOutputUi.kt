@@ -3,6 +3,8 @@ package com.music.bitchord.desktop
 import com.music.bitchord.ui.cursor.TextButton
 import com.music.bitchord.ui.cursor.clickable
 import com.music.bitchord.data.connect.CrossControlConnectionState
+import com.music.bitchord.desktop.connect.OfficialConnectController
+import com.music.bitchord.desktop.connect.OfficialConnectSpeaker
 import com.music.bitchord.desktop.icons.DesktopIcons
 
 import androidx.compose.animation.animateColorAsState
@@ -111,6 +113,7 @@ internal fun DesktopAudioOutputMenu(
     val cast by DesktopPlayerHost.castState.collectAsState()
     val activeOutput by DesktopAudioOutputSettings.activeState.collectAsState()
     val phoneConnect by PhoneConnectController.state.collectAsState()
+    val officialConnect by OfficialConnectController.state.collectAsState()
     val hostState by DesktopConnectHost.state.collectAsState()
     val diagResult by CrossControlDiagnosticsManager.result.collectAsState()
     val openConnect = DesktopPlayerHost.onOpenConnect
@@ -118,6 +121,9 @@ internal fun DesktopAudioOutputMenu(
 
     DisposableEffect(Unit) {
         val stop = PhoneConnectController.discover()
+        // Opening the output menu is a clear intent to switch output:
+        // make sure the paired phone session exists for handoff.
+        OfficialConnectController.ensureConnected()
         onDispose(stop)
     }
 
@@ -139,6 +145,40 @@ internal fun DesktopAudioOutputMenu(
         )
         AudioOutputSectionLabel("THIS DEVICE")
         AudioOutputChoices(page = false, onDismiss = onDismiss)
+        if (officialConnect.connected) {
+            AudioOutputMenuDivider()
+            AudioOutputSectionLabel("CONNECT")
+            val phoneName = officialConnect.connectedPeerName ?: "Phone"
+            when (officialConnect.speaker) {
+                OfficialConnectSpeaker.DESKTOP -> AudioOutputMenuRow(
+                    name = phoneName,
+                    description = "Playing here · tap to play on phone",
+                    icon = DesktopIcons.Audio.Phone,
+                    chosen = false,
+                ) {
+                    OfficialConnectPlayerBridge.passToPhone()
+                    onDismiss()
+                }
+                OfficialConnectSpeaker.PHONE -> AudioOutputMenuRow(
+                    name = phoneName,
+                    description = "Playing on phone · tap to play here",
+                    icon = DesktopIcons.Audio.Phone,
+                    chosen = true,
+                ) {
+                    OfficialConnectPlayerBridge.takeBackHere()
+                    onDismiss()
+                }
+                OfficialConnectSpeaker.NONE -> AudioOutputMenuRow(
+                    name = phoneName,
+                    description = "Connected · tap to play on phone",
+                    icon = DesktopIcons.Audio.Phone,
+                    chosen = false,
+                ) {
+                    OfficialConnectPlayerBridge.passToPhone()
+                    onDismiss()
+                }
+            }
+        }
         if (pairedPhones.isNotEmpty() || openConnect != null) {
             AudioOutputMenuDivider()
             AudioOutputSectionLabel("CROSS CONTROL")

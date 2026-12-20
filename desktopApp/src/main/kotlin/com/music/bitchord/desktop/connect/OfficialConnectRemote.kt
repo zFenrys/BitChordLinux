@@ -25,8 +25,53 @@ data class OfficialConnectRemoteSnapshot(
     val desktopIsSpeaker: Boolean get() = speaker == OfficialConnectSpeaker.DESKTOP
 }
 
+/** A YouTube video id: the only kind of track the desktop can play (official `isPortable`). */
+fun isPortableOfficialTrackId(id: String): Boolean =
+    id.length == 11 && id.all { it.isLetterOrDigit() || it == '_' || it == '-' }
+
 /**
- * Pure speaker/throttle/loop-suppression rules for Block 3.
+ * A Load the desktop can actually take: non-portable tracks (local files,
+ * addon-only) are dropped and the index follows the playing track. Null
+ * when the playing track itself cannot travel — the caller answers
+ * `unplayable` and the session carries on, as the official phone expects
+ * (PcSpeaker.onError stops the speaker and resumes on the phone).
+ */
+fun sanitizeOfficialLoad(load: Load): Load? {
+    if (load.tracks.isEmpty() || load.index !in load.tracks.indices) return null
+    if (!isPortableOfficialTrackId(load.tracks[load.index].id)) return null
+    val kept = load.tracks.withIndex().filter { isPortableOfficialTrackId(it.value.id) }
+    val index = kept.indexOfFirst { it.index == load.index }
+    if (index < 0) return null
+    return load.copy(
+        tracks = kept.map { it.value },
+        index = index,
+        positionMs = load.positionMs.coerceAtLeast(0L),
+        repeat = OfficialConnectRepeat.normalize(load.repeat),
+    )
+}
+
+/** The Load that hands [state]/[queue] to the other device, or null if nothing portable is loaded. */
+fun officialLoadFrom(state: State?, queue: Queue?): Load? {
+    val track = state?.track ?: return null
+    if (!isPortableOfficialTrackId(track.id)) return null
+    val tracks = queue?.tracks?.takeIf { it.isNotEmpty() } ?: listOf(track)
+    val index = queue?.index?.takeIf { it in tracks.indices && tracks[it].id == track.id }
+        ?: tracks.indexOfFirst { it.id == track.id }.takeIf { it >= 0 }
+        ?: return null
+    return sanitizeOfficialLoad(
+        Load(
+            tracks = tracks,
+            index = index,
+            positionMs = state.positionMs.coerceAtLeast(0L),
+            playing = state.playing,
+            repeat = OfficialConnectRepeat.normalize(state.repeat),
+            shuffle = state.shuffle,
+        ),
+    )
+}
+
+/**
+ * Pure speaker/throttle/loop-suppression rules for Blocks 3-4.
  *
  * One side is the speaker and publishes [State]/[Queue]; the other mirrors it
  * and sends [Control]. A received state therefore never becomes a command,
@@ -37,6 +82,17 @@ data class OfficialConnectRemoteSnapshot(
  * - local state is published only while the phone is not speaker, apart
  *   from one inactive state when the phone takes over, so the phone's
  *   remote UI can clear the desktop instead of showing two speakers.
+ *
+ * Block 4 adds explicit handoff ownership on top of the state-derived
+ * speaker: a [Load] from the phone means "play this here", so the desktop
+ * is the speaker (the engine) and the phone only its remote, even though
+ * the phone's last published state still says it was playing. A [Release]
+ * is the opposite explicit choice: the phone took the music back, and the
+ * desktop must not force itself back in. Ownership only ends when the
+ * other side unambiguously takes over again (the phone publishes a new
+ * playing state after a [Load], or local playback starts after a
+ * [Release]) or the session ends. Ending the session never stops local
+ * playback: ownership is session state, not a playback command.
  *
  * Position-only local updates are throttled; every meaningful change
  * (track, play/pause, seek-sized position jump, volume, repeat, shuffle,
@@ -52,6 +108,9 @@ class OfficialConnectSessionLogic(
     private var remoteStateAtMs: Long = 0L
     private var localState: State? = null
     private var speaker: OfficialConnectSpeaker = OfficialConnectSpeaker.NONE
+
+    /** Explicit handoff ownership from [Load]/[Release]; see class doc. */
+    private var explicitSpeaker: OfficialConnectSpeaker? = null
 
     private var lastPublishedState: State? = null
     private var lastPublishedQueue: Queue? = null
@@ -80,10 +139,16 @@ class OfficialConnectSessionLogic(
         lastPublishedQueue = null
         lastPublishedAtMs = Long.MIN_VALUE / 2
         inactivePublishedForPhoneSpeaker = false
+        explicitSpeaker = null
         speaker = chooseSpeaker()
         return snapshot
     }
 
+    /**
+     * Session ended (phone app closed, network drop, manual disconnect).
+     * This only forgets session ownership; it is never a reason to stop
+     * local playback, which keeps playing as an ordinary desktop queue.
+     */
     fun onDisconnected(): OfficialConnectRemoteSnapshot {
         peerId = null
         peerName = null
@@ -91,9 +156,47 @@ class OfficialConnectSessionLogic(
         remoteQueue = null
         remoteStateAtMs = 0L
         speaker = OfficialConnectSpeaker.NONE
+        explicitSpeaker = null
         lastPublishedState = null
         lastPublishedQueue = null
         inactivePublishedForPhoneSpeaker = false
+        return snapshot
+    }
+
+    /**
+     * The phone handed playback over: the desktop becomes the speaker and
+     * the phone its remote. The phone's previously published state is
+     * superseded by the handoff, so it is dropped instead of competing
+     * with the queue the desktop is about to play; publishing restarts
+     * from scratch so the phone promptly shows this computer as the
+     * playing output.
+     */
+    fun onLoad(load: Load): OfficialConnectRemoteSnapshot {
+        explicitSpeaker = OfficialConnectSpeaker.DESKTOP
+        remoteState = null
+        remoteStateAtMs = 0L
+        remoteQueue = Queue(
+            tracks = load.tracks.take(OfficialConnectProtocol.QUEUE_BEHIND + 1 + OfficialConnectProtocol.QUEUE_AHEAD),
+            index = if (load.tracks.isEmpty()) 0 else load.index.coerceIn(load.tracks.indices),
+        )
+        inactivePublishedForPhoneSpeaker = false
+        lastPublishedState = null
+        lastPublishedQueue = null
+        lastPublishedAtMs = Long.MIN_VALUE / 2
+        speaker = OfficialConnectSpeaker.DESKTOP
+        return snapshot
+    }
+
+    /**
+     * The phone explicitly took the music back. That choice is respected:
+     * the desktop stops being the speaker and publishes one inactive state
+     * to clear itself on the phone, then stays quiet until local playback
+     * is started on the desktop itself or a new [Load] arrives.
+     */
+    fun onRelease(): OfficialConnectRemoteSnapshot {
+        explicitSpeaker = OfficialConnectSpeaker.PHONE
+        inactivePublishedForPhoneSpeaker = false
+        speaker = OfficialConnectSpeaker.PHONE
         return snapshot
     }
 
@@ -106,6 +209,13 @@ class OfficialConnectSessionLogic(
             rate = state.rate.takeIf { it.isFinite() && it > 0f } ?: 1f,
         )
         remoteStateAtMs = receivedAtMs
+        if (explicitSpeaker == OfficialConnectSpeaker.DESKTOP &&
+            remoteState?.active == true && remoteState?.playing == true
+        ) {
+            // A playing state published after a Load is the phone taking
+            // playback back without a Release; never two speakers.
+            explicitSpeaker = null
+        }
         speaker = chooseSpeaker()
         if (speaker != OfficialConnectSpeaker.PHONE) {
             inactivePublishedForPhoneSpeaker = false
@@ -123,6 +233,26 @@ class OfficialConnectSessionLogic(
 
     fun onPeerRenamed(name: String): OfficialConnectRemoteSnapshot {
         if (name.isNotBlank()) peerName = name
+        return snapshot
+    }
+
+    /** The desktop handed playback to the phone: the phone is speaker now. */
+    fun onLoadSent(): OfficialConnectRemoteSnapshot {
+        explicitSpeaker = OfficialConnectSpeaker.PHONE
+        speaker = OfficialConnectSpeaker.PHONE
+        inactivePublishedForPhoneSpeaker = false
+        lastPublishedState = null
+        lastPublishedQueue = null
+        return snapshot
+    }
+
+    /** The desktop took the music back (Release sent): it is speaker again. */
+    fun onReleaseSent(): OfficialConnectRemoteSnapshot {
+        explicitSpeaker = OfficialConnectSpeaker.DESKTOP
+        speaker = OfficialConnectSpeaker.DESKTOP
+        inactivePublishedForPhoneSpeaker = false
+        lastPublishedState = null
+        lastPublishedQueue = null
         return snapshot
     }
 
@@ -156,12 +286,25 @@ class OfficialConnectSessionLogic(
             rate = state.rate.takeIf { it.isFinite() && it > 0f } ?: 1f,
         )
         localState = normalized
+        if (explicitSpeaker == OfficialConnectSpeaker.PHONE &&
+            normalized.active && normalized.playing
+        ) {
+            // Playback started on the desktop itself after a Release:
+            // that is a new local choice, not the desktop forcing itself
+            // back in against the phone's selection.
+            explicitSpeaker = null
+        }
         speaker = chooseSpeaker()
 
         // On connect the phone's first State is already on its way. A
         // paused desktop track must not claim speaker before it arrives;
         // a playing desktop track is unambiguous and publishes at once.
-        if (remoteState == null && !normalized.playing && nowMs - connectedAtMs < FIRST_STATE_GRACE_MS) {
+        // After an explicit handoff (Load or Release) ownership is already
+        // decided, so a paused loaded queue, or the one inactive frame
+        // clearing the desktop after a Release, publishes at once too.
+        if (explicitSpeaker == null &&
+            remoteState == null && !normalized.playing && nowMs - connectedAtMs < FIRST_STATE_GRACE_MS
+        ) {
             return emptyList()
         }
 
@@ -201,9 +344,16 @@ class OfficialConnectSessionLogic(
     }
 
     private fun chooseSpeaker(): OfficialConnectSpeaker {
+        explicitSpeaker?.let { return it }
         val remote = remoteState
         val local = localState
         return when {
+            // Explicit handoff ownership wins over stale states: after a
+            // Load the phone is the remote even if its last state said
+            // playing; after a Release the phone is speaker even if the
+            // desktop still holds the handed-back queue paused.
+            explicitSpeaker == OfficialConnectSpeaker.DESKTOP -> OfficialConnectSpeaker.DESKTOP
+            explicitSpeaker == OfficialConnectSpeaker.PHONE -> OfficialConnectSpeaker.PHONE
             remote?.active == true && remote.playing -> OfficialConnectSpeaker.PHONE
             local?.active == true && local.playing -> OfficialConnectSpeaker.DESKTOP
             remote?.active == true && local?.active != true -> OfficialConnectSpeaker.PHONE

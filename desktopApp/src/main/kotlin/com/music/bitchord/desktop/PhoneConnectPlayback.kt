@@ -772,9 +772,9 @@ internal object PhoneConnectController {
 
     fun takeLocalOwnership() {
         if (officialActive()) {
-            // Taking the music back is official Load/Release handoff (Block 4).
-            // Clearing the mirror here would leave two speakers.
-            DesktopTrackLog.log("connect: local ownership ignored while official phone is speaker")
+            // Block 4: take playback back here with Release + local load,
+            // at the phone's current place. Never two speakers.
+            OfficialConnectPlayerBridge.takeBackHere()
             return
         }
         if (_state.value.run { connected || connectingDeviceId != null } || _remote.value.active) {
@@ -1034,9 +1034,9 @@ internal object PhoneConnectController {
     fun loadQueue(tracks: List<ConnectTrack>, index: Int, positionMs: Long = 0L, play: Boolean = true) {
         if (tracks.isEmpty()) return
         if (officialActive()) {
-            // Block 3 is remote control only: jumping inside the phone queue
-            // is a Control; loading a new queue onto the phone is Load
-            // handoff (Block 4) and must not happen by accident here.
+            // Block 4: a brand-new queue picked here plays on the phone
+            // speaker via Load; fall back to a jump if it cannot travel.
+            if (OfficialConnectPlayerBridge.loadQueueOnPhone(tracks, index, positionMs, play)) return
             val target = tracks.getOrNull(index.coerceIn(tracks.indices)) ?: return
             sendOfficial(OfficialControl(action = "jump", id = target.videoId, index = index))
             return
@@ -1411,7 +1411,9 @@ internal object PhoneConnectController {
 
     fun selectLocalOutput() {
         if (officialActive()) {
-            DesktopPlayerHost.showMessage("Playing on phone via Official Connect — disconnect it in Cross Control settings to play here")
+            // Choosing a local output takes playback back to this
+            // computer (Release + load at the phone's place).
+            OfficialConnectPlayerBridge.takeBackHere()
             return
         }
         if (session == null) {
