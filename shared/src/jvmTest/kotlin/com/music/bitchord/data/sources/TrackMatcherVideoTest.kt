@@ -70,6 +70,20 @@ class TrackMatcherVideoTest {
         assertNull(TrackMatcher.bestVideoForExplicitSwitch(listOf(wrong), target))
     }
 
+    @Test fun romajiCatalogueRowFindsKanaMusicVideo() {
+        val target = TrackMatcher.targetOf(
+            song("audio1", "クロイウタ - Kuroiuta", "Eir Aoi", duration = "4:05"),
+        )
+        val video = song(
+            "video1",
+            "藍井エイル「クロイウタ」Music Video",
+            "Eir Aoi",
+            duration = "4:10",
+            isVideo = true,
+        )
+        assertEquals(video, TrackMatcher.bestVideoForExplicitSwitch(listOf(video), target))
+    }
+
     @Test fun audioRowIsNotAVideoCandidate() {
         val target = TrackMatcher.targetOf(song("audio1", "A Beautiful Song", "Keigo Hoashi"))
         val audio = song("audio2", "A Beautiful Song", "MONACA", duration = "3:31", isVideo = false)

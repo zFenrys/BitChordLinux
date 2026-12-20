@@ -151,13 +151,17 @@ object TrackMatcher {
      * A cover, remix or karaoke version still cannot cross the switch just
      * because it happens to share a title.
      */
+    /** Exact core, or the same title in kana versus its romaji filing. */
+    private fun coreMatches(wanted: String, got: String): Boolean =
+        wanted == got || romajiOf(wanted) == romajiOf(got)
+
     fun bestOfficialAudioForVideo(candidates: List<Song>, target: Target): Song? {
         val wanted = parseTitle(target.title, target.artist)
         if (wanted.core.isEmpty()) return null
         return candidates
             .mapNotNull { candidate ->
                 val got = parseTitle(candidate.title, candidate.artist)
-                if (wanted.core != got.core || wanted.versions != got.versions) return@mapNotNull null
+                if (!coreMatches(wanted.core, got.core) || wanted.versions != got.versions) return@mapNotNull null
                 // CJK corner-bracket titles can collapse to the same
                 // artist-plus-packaging core once the quoted title is
                 // treated as an aside (Kuroi Uta matched a different Eir
@@ -207,7 +211,7 @@ object TrackMatcher {
             .filter { it.isVideo }
             .mapNotNull { candidate ->
                 val got = parseTitle(candidate.title, candidate.artist)
-                if (wanted.core != got.core || wanted.versions != got.versions) {
+                if (!coreMatches(wanted.core, got.core) || wanted.versions != got.versions) {
                     return@mapNotNull null
                 }
                 val actual = secondsOf(candidate.durationText) ?: return@mapNotNull null
