@@ -3863,19 +3863,29 @@ internal fun BitChordDesktopApp(
                 DesktopTrackLog.log(
                     "version switch: looking for ${if (original.isVideo) "audio" else "video"} version of '${original.title}'",
                 )
-                val resolved = withTimeoutOrNull(15_000L) {
+                // Boxed so a lookup that answers "no counterpart" (null) is
+                // not mistaken for one that never answered (timeout): the
+                // two need different messages, and conflating them told the
+                // listener a fast refusal had timed out.
+                val lookup = withTimeoutOrNull(15_000L) {
                     withContext(Dispatchers.IO) {
-                        if (original.isVideo) YtMusicRepository.resolveAudio(original)
-                        else YtMusicRepository.resolveVideo(original)
+                        listOf(
+                            if (original.isVideo) YtMusicRepository.resolveAudio(original)
+                            else YtMusicRepository.resolveVideo(
+                                original,
+                                allowSameUploadFallback = manual,
+                            ),
+                        )
                     }
                 }
-                if (resolved == null) {
+                if (lookup == null) {
                     DesktopTrackLog.log("version switch: lookup timed out for '${original.title}'")
                     if (liveQueue.current === original) {
                         DesktopPlayerHost.showMessage("Version lookup timed out; current playback continues")
                     }
                     return@launch
                 }
+                val resolved = lookup.single()
                 if (liveQueue.index != slot || liveQueue.current !== original ||
                     activeAccountId != account || !DesktopVideoBeta.enabled.value || DesktopListenTogether.state.value.inParty) return@launch
                 if (resolved == null || resolved.isVideo == original.isVideo) {

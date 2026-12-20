@@ -175,6 +175,44 @@ object TrackMatcher {
         bestOfficialAudioForVideo(candidates.filter { it.isVideo }, target)
 
     /**
+     * The video for an explicit Song/Video switch, when the strict official
+     * match above found nothing.
+     *
+     * Soundtrack and game-music uploads are routinely credited from the other
+     * end of the recording: the catalogue row names the composer, the video
+     * upload names the performing unit (or the other way round), so insisting
+     * on a shared credit refuses the right video every time — the field
+     * symptom was "no video match" on tracks whose video plainly exists.
+     * The listener explicitly asked for video here, so an exact title core,
+     * identical version markers and a runtime within intro/outro drift are
+     * allowed to stand in for the credit. A different take (live, remix,
+     * cover markers) still cannot cross, a candidate with no stated runtime
+     * cannot vouch for itself, and a properly credited match always wins
+     * because the strict pass runs first.
+     */
+    fun bestVideoForExplicitSwitch(candidates: List<Song>, target: Target): Song? {
+        bestOfficialVideoForAudio(candidates, target)?.let { return it }
+        val wanted = parseTitle(target.title, target.artist)
+        if (wanted.core.isEmpty()) return null
+        val expected = target.durationSec ?: return null
+        return candidates
+            .filter { it.isVideo }
+            .mapNotNull { candidate ->
+                val got = parseTitle(candidate.title, candidate.artist)
+                if (wanted.core != got.core || wanted.versions != got.versions) {
+                    return@mapNotNull null
+                }
+                val actual = secondsOf(candidate.durationText) ?: return@mapNotNull null
+                val drift = abs(expected - actual)
+                if (drift > EXPLICIT_VIDEO_DRIFT_SEC) return@mapNotNull null
+                candidate to -drift
+            }
+            .sortedByDescending { it.second }
+            .firstOrNull()
+            ?.first
+    }
+
+    /**
      * Every candidate that really is [target], most confident first.
      *
      * The whole list rather than the winner, because identity is not the only
@@ -855,6 +893,9 @@ object TrackMatcher {
 
     /** Visual intros/outros can make the video substantially longer than its audio master. */
     private const val VIDEO_DURATION_LIMIT_SEC = 90
+
+    /** Runtime drift allowed when an exact title stands in for a shared credit on an explicit video switch. */
+    private const val EXPLICIT_VIDEO_DRIFT_SEC = 45
 
     private const val BRACKET_PASSES = 3
     private const val DASH_PASSES = 3

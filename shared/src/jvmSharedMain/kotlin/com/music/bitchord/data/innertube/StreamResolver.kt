@@ -332,13 +332,19 @@ object StreamResolver {
         )
     }
 
-    /** First non-null source wins; [fallback] only starts after [fallbackDelayMs]. */
+    /**
+     * First non-null source wins. [fallback] starts after [fallbackDelayMs]
+     * of primary silence, or immediately when the primary has already
+     * answered with nothing — waiting out the head start after a fast
+     * refusal only kept the spinner turning for no reason.
+     */
     internal suspend fun <T> raceDelayedFallback(
         fallbackDelayMs: Long,
         primary: suspend () -> T?,
         fallback: suspend () -> T?,
     ): T? = coroutineScope {
         val result = CompletableDeferred<T?>()
+        val primaryFinished = CompletableDeferred<Unit>()
         val remaining = AtomicInteger(2)
         fun complete(value: T?) {
             if (value != null) {
@@ -353,12 +359,14 @@ object StreamResolver {
             } catch (e: CancellationException) {
                 complete(null)
                 throw e
+            } finally {
+                primaryFinished.complete(Unit)
             }
         }
         val fallbackJob = async {
             try {
-                delay(fallbackDelayMs)
-                complete(fallback())
+                withTimeoutOrNull(fallbackDelayMs) { primaryFinished.await() }
+                if (!result.isCompleted) complete(fallback()) else complete(null)
             } catch (e: CancellationException) {
                 complete(null)
                 throw e
@@ -378,6 +386,8 @@ object StreamResolver {
         val height: Int,
         val mimeType: String,
         val bitrate: Int,
+        /** False for a muxed audio+video rendition; the decoder ignores its audio. */
+        val videoOnly: Boolean = true,
     )
 
     /** Highest rendition at or under [maxHeight], otherwise the smallest above it. */
@@ -391,7 +401,8 @@ object StreamResolver {
             ?: valid.minOf { it.height }
         return valid.filter { it.height == targetHeight }
             .maxWithOrNull(
-                compareBy<VideoCandidate> { it.mimeType.lowercase().startsWith("video/mp4") }
+                compareBy<VideoCandidate> { it.videoOnly }
+                    .thenBy { it.mimeType.lowercase().startsWith("video/mp4") }
                     .thenBy { it.bitrate },
             )
     }
@@ -405,21 +416,30 @@ object StreamResolver {
                 "https://www.youtube.com/watch?v=$videoId",
             )
             extractor.fetchPage()
-            val candidates = extractor.videoOnlyStreams
-                .filter {
-                    !it.content.isNullOrBlank() &&
-                        it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
-                        !isLiveUrl(it.content)
+            // Video-only renditions first, muxed ones as well: some uploads
+            // are only offered muxed, and refusing those left the picture
+            // blank while a perfectly decodable stream existed. The decoder
+            // ignores a muxed stream's audio track.
+            val candidates = (
+                extractor.videoOnlyStreams.map { it to true } +
+                    extractor.videoStreams.map { it to false }
+                )
+                .filter { (stream, _) ->
+                    !stream.content.isNullOrBlank() &&
+                        stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
+                        !isLiveUrl(stream.content)
                 }
-                .map {
+                .map { (stream, videoOnly) ->
                     VideoCandidate(
-                        url = it.content,
-                        width = it.width,
-                        height = it.height,
-                        mimeType = it.format?.mimeType.orEmpty(),
-                        bitrate = it.bitrate,
+                        url = stream.content,
+                        width = stream.width,
+                        height = stream.height,
+                        mimeType = stream.format?.mimeType.orEmpty(),
+                        bitrate = stream.bitrate,
+                        videoOnly = videoOnly,
                     )
                 }
+                .distinctBy { it.url }
             val picked = pickVideoCandidate(candidates, maxHeight) ?: return@withContext null
             TrackLog.d(
                 TAG,

@@ -36,6 +36,17 @@ class StreamResolverVideoTest {
         assertEquals(false, fallbackStarted)
     }
 
+    @Test fun fastPrimaryFailureStartsFallbackWithoutWaitingOutTheDelay() = runBlocking {
+        val started = System.nanoTime()
+        val result = StreamResolver.raceDelayedFallback(
+            fallbackDelayMs = 5_000,
+            primary = { null },
+            fallback = { "fallback" },
+        )
+        assertEquals("fallback", result)
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 1_000)
+    }
+
     @Test fun bothSourcesFailingReturnsNull() = runBlocking {
         val result = StreamResolver.raceDelayedFallback<String>(
             fallbackDelayMs = 1,
@@ -55,5 +66,19 @@ class StreamResolverVideoTest {
         assertEquals("mp41080", StreamResolver.pickVideoCandidate(candidates, 1080)?.url)
         assertEquals("mp42160", StreamResolver.pickVideoCandidate(candidates, 4320)?.url)
         assertEquals("mp4720", StreamResolver.pickVideoCandidate(candidates, 720)?.url)
+    }
+
+    @Test fun muxedCandidateIsUsableButVideoOnlyWinsAtSameHeight() {
+        val muxed = StreamResolver.VideoCandidate(
+            "muxed720", 1280, 720, "video/mp4", 2_500, videoOnly = false,
+        )
+        val videoOnly = StreamResolver.VideoCandidate(
+            "only720", 1280, 720, "video/webm", 1_500, videoOnly = true,
+        )
+        assertEquals("muxed720", StreamResolver.pickVideoCandidate(listOf(muxed), 4320)?.url)
+        assertEquals(
+            "only720",
+            StreamResolver.pickVideoCandidate(listOf(muxed, videoOnly), 4320)?.url,
+        )
     }
 }

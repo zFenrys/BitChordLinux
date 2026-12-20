@@ -167,6 +167,40 @@ class DesktopVideoSessionTest {
         } finally { session.close(); scope.cancel() }
     }
 
+    @Test fun decoderDiscardingFramesForeverFailsVisiblyInsteadOfBlackScreen() = runBlocking {
+        val clock = MutableStateFlow(state("stuck").copy(isPlaying = true))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val discarding = object : DesktopVideoDecoder {
+            @Volatile override var frameTimeMs = 0L
+            override fun open(stream: InnerTubeXResolver.VideoStream) {}
+            override fun seekTo(millis: Long): Boolean { frameTimeMs = millis; return true }
+            override fun nextFrame(accept: (Long) -> Boolean): VideoFrame? {
+                // Frames keep arriving, none ever reaches the playhead:
+                // without the watchdog this is a black panel forever.
+                while (true) {
+                    if (accept(0L)) return VideoFrame(16, 9, ByteArray(16 * 9 * 4))
+                    Thread.sleep(5)
+                }
+            }
+            override fun close() {}
+        }
+        val session = DesktopVideoSession(
+            scope,
+            clock,
+            { 1f },
+            { id, height -> stream(id, height) },
+            { discarding },
+            firstFrameTimeoutMs = 150,
+        )
+        try {
+            session.attach("stuck")
+            await { session.failed.value }
+            assertTrue(session.failureMessage.value.orEmpty().contains("no picture"))
+            assertTrue(session.failureMessage.value.orEmpty().contains("Audio keeps playing"))
+            assertNull(session.frame.value)
+        } finally { session.close(); scope.cancel() }
+    }
+
     @Test fun seekingAfterEndDoesNotOpenAnotherStream() = runBlocking {
         val clock = MutableStateFlow(state("a"))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -222,7 +256,7 @@ class DesktopVideoSessionTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val decoders = CopyOnWriteArrayList<Decoder>()
         val session = DesktopVideoSession(scope, clock, { 1f }, { id, height ->
-            assertEquals(1080, height)
+            assertEquals(4320, height)
             stream(id, height)
         }, { Decoder().also(decoders::add) })
         try {
@@ -356,11 +390,11 @@ class DesktopVideoSessionTest {
             assertEquals(listOf(360), requestedHeights.toList())
             assertEquals(listOf(240), requestedEdges.toList())
 
-            // Fullscreen surface attaches: upgrades immediately to 1080/8192 without clearing presentation.
+            // Fullscreen surface attaches: upgrades immediately to full resolution/8192 without clearing presentation.
             session.attach("video", compact = false)
             await { decoders.size == 2 && requestedEdges.size == 2 }
             assertNotNull(session.presentation.value)
-            assertEquals(listOf(360, 1080), requestedHeights.toList())
+            assertEquals(listOf(360, 4320), requestedHeights.toList())
             assertEquals(listOf(240, 8192), requestedEdges.toList())
 
             // Quick detach + reattach of full surface within handoff keeps full decoder without downgrading.
@@ -373,7 +407,7 @@ class DesktopVideoSessionTest {
             // Detaching the full surface while compact remains downgrades after SURFACE_HANDOFF_MS.
             session.detach("video", compact = false)
             await { decoders.size == 3 && requestedEdges.size == 3 }
-            assertEquals(listOf(360, 1080, 360), requestedHeights.toList())
+            assertEquals(listOf(360, 4320, 360), requestedHeights.toList())
             assertEquals(listOf(240, 8192, 240), requestedEdges.toList())
         } finally {
             session.close()

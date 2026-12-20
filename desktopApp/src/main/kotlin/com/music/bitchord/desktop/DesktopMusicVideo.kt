@@ -48,6 +48,7 @@ internal class DesktopVideoSession(
     private val onError: (Exception) -> Unit = {},
     private val enabled: StateFlow<Boolean> = MutableStateFlow(true),
     private val resolveTimeoutMs: Long = VIDEO_RESOLVE_TIMEOUT_MS,
+    private val firstFrameTimeoutMs: Long = FIRST_FRAME_TIMEOUT_MS,
 ) : AutoCloseable {
     private val users = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val fullUsers = MutableStateFlow<Map<String, Int>>(emptyMap())
@@ -210,10 +211,35 @@ internal class DesktopVideoSession(
                 quality.value = MusicVideoQualityUi(held = height)
                 if (id == null) return@collectLatest
                 val worker = currentCoroutineContext().job
+                // Black-screen guarantee: from here the request must end in
+                // a presented frame or a visible failure with Retry. Every
+                // wait below (clock mismatch, awaiting audio, a decoder
+                // discarding frames short of the playhead, a surface that
+                // never draws) is checked against this deadline instead of
+                // spinning on a black panel forever.
+                val firstFrameDeadlineNanos =
+                    System.nanoTime() + firstFrameTimeoutMs * 1_000_000L
+                fun checkFirstFrameDeadline(produced: Boolean) {
+                    if (!produced && System.nanoTime() >= firstFrameDeadlineNanos) {
+                        throw VideoResolveTimeoutException(
+                            "Video produced no picture within ${firstFrameTimeoutMs / 1000}s — " +
+                                "YouTube refused it or the stream never arrived. Audio keeps playing.",
+                        )
+                    }
+                }
                 setActive(session = true, decoder = false)
                 var decoderToClose: DesktopVideoDecoder? = null
                 try {
-                    val targetHeight = if (isCompact) minOf(height ?: 1080, COMPACT_MAX_HEIGHT) else (height ?: 1080)
+                    // No quality held means full resolution, never a silent
+                    // 1080 cap: the listener chooses a ceiling in the quality
+                    // picker or gets the best rendition YouTube offers. The
+                    // compact mini-player surface is the one exception, and
+                    // only for its own small picture.
+                    val targetHeight = if (isCompact) {
+                        minOf(height ?: FULL_MAX_HEIGHT, COMPACT_MAX_HEIGHT)
+                    } else {
+                        height ?: FULL_MAX_HEIGHT
+                    }
                     val stream = try {
                         withTimeout(resolveTimeoutMs) { resolve(id, targetHeight) }
                     } catch (timeout: TimeoutCancellationException) {
@@ -235,6 +261,7 @@ internal class DesktopVideoSession(
                     var nextCompactPtsMs = 0L
                     var producedFrame = false
                     while (currentCoroutineContext().isActive) {
+                        checkFirstFrameDeadline(producedFrame)
                         val audio = clock.value
                         if (audio.song?.videoId != id || audio.awaitingAudio) { delay(30); continue }
                         if (users.value[id] == null) {
@@ -266,6 +293,9 @@ internal class DesktopVideoSession(
                         val context = currentCoroutineContext()
                         val next = decoder.nextFrame { pts ->
                             context.ensureActive()
+                            // A decoder discarding frame after frame short of
+                            // the playhead is still bounded by the deadline.
+                            checkFirstFrameDeadline(producedFrame)
                             pts + 100 >= target && (!isCompact || pts >= nextCompactPtsMs)
                         }
                         if (next == null) {
@@ -330,10 +360,12 @@ internal class DesktopVideoSession(
         const val SURFACE_HANDOFF_MS = 350L
         const val VSYNC_LEAD_MS = 8L
         const val COMPACT_MAX_HEIGHT = 360
+        const val FULL_MAX_HEIGHT = 4320
         const val COMPACT_OUTPUT_MAX_EDGE = 240
         const val FULL_OUTPUT_MAX_EDGE = 8192
         const val COMPACT_MIN_FRAME_INTERVAL_MS = 50L
-        const val VIDEO_RESOLVE_TIMEOUT_MS = 25_000L
+        const val VIDEO_RESOLVE_TIMEOUT_MS = 20_000L
+        const val FIRST_FRAME_TIMEOUT_MS = 30_000L
     }
 }
 
