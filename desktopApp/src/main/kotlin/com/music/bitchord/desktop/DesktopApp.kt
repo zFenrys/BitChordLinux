@@ -1068,6 +1068,21 @@ internal fun BitChordDesktopApp(
     fun playCurrent(startPlaying: Boolean = true) {
         val requestedAt = System.nanoTime()
         val song = liveQueue.current ?: return
+        val officialRemote = PhoneConnectController.remote.value
+        if (officialRemote.active && officialRemote.officialConnect) {
+            // Block 3: jump inside the phone queue only. Loading a new
+            // queue onto the phone is Load handoff (Block 4).
+            val remoteIndex = officialRemote.queue.indexOfFirst { it.videoId == song.videoId }
+            if (remoteIndex >= 0) {
+                PhoneConnectController.jumpTo(song.videoId, remoteIndex)
+            } else {
+                DesktopPlayerHost.showMessage(
+                    "Playing on ${officialRemote.deviceName ?: "phone"} via Official Connect — " +
+                        "pick a track from its queue, or disconnect to play here",
+                )
+            }
+            return
+        }
         selectedSong = song
         history = (listOf(song) + history.filterNot { it.videoId == song.videoId }).take(50)
         if (PhoneConnectController.remote.value.active) {
@@ -1281,6 +1296,10 @@ internal fun BitChordDesktopApp(
         if (playbackService.deferUntilRestored { playQueueIndex(target) }) return
         if (target !in liveQueue.songs.indices) return
         if (partyTrackChangeBlocked()) return
+        if (PhoneConnectController.remote.value.active) {
+            PhoneConnectController.jumpTo(liveQueue.songs[target].videoId, target)
+            return
+        }
         liveQueue = liveQueue.jumpTo(target)
         playCurrent()
     }
@@ -1911,6 +1930,25 @@ internal fun BitChordDesktopApp(
         partySyncHolder[0]?.onLocalIntent()
     }
 
+    fun setRepeatModeFromUser(mode: DesktopRepeatMode) {
+        if (DesktopListenTogether.state.value.controlsLocked) return
+        repeatMode = mode
+        persistence.saveString("repeat_mode", mode.name)
+        if (PhoneConnectController.remote.value.active) {
+            PhoneConnectController.setRepeat(mode.name)
+        }
+    }
+
+    fun setVolumeFromUser(value: Float) {
+        val clamped = value.coerceIn(0f, 1f)
+        if (PhoneConnectController.remote.value.active) {
+            PhoneConnectController.setVolume(clamped)
+            return
+        }
+        volume = clamped
+        persistence.saveString("volume", clamped.toString())
+    }
+
     fun closePlaylistDialogs() {
         overlays.playlistDialog = false
         playlistTarget = null
@@ -2090,10 +2128,7 @@ internal fun BitChordDesktopApp(
                     partySync.onLocalIntent()
                 }
             },
-            onShuffleChanged = { enabled ->
-                shuffle = enabled
-                persistence.saveBoolean("shuffle", enabled)
-            },
+            onShuffleChanged = ::setShuffle,
             onLoopStatusChanged = { status ->
                 repeatMode = when (status) {
                     "Track" -> DesktopRepeatMode.ONE
@@ -2296,6 +2331,18 @@ internal fun BitChordDesktopApp(
         localPlayback
     }
     val playbackBuffering = playback.isLoading || (playback.isPlaying && playback.awaitingAudio)
+    LaunchedEffect(phoneRemote.active, phoneRemote.shuffle, phoneRemote.repeatMode) {
+        if (phoneRemote.active) {
+            // Mirror only: assigning the UI state must not send a Control
+            // back to the phone (loop suppression).
+            shuffle = phoneRemote.shuffle
+            repeatMode = when (phoneRemote.repeatMode.uppercase()) {
+                "ALL" -> DesktopRepeatMode.ALL
+                "ONE" -> DesktopRepeatMode.ONE
+                else -> DesktopRepeatMode.OFF
+            }
+        }
+    }
 
     // The shared player reads the playhead off this one object, and only where it
     // draws it — see PlaybackPosition — so a tick never recomposes the player.
@@ -3996,10 +4043,7 @@ internal fun BitChordDesktopApp(
         DesktopPlayerSettings.lyricsSourceOrder.value =
             DesktopLyricsClient.enabledSources(lyricsOrder, lyricsOn).mapNotNull(::lyricsSourceNamed)
         DesktopPlayerHost.volumeLevel.value = volume
-        DesktopPlayerHost.onVolumeChange = {
-            volume = it
-            persistence.saveString("volume", it.toString())
-        }
+        DesktopPlayerHost.onVolumeChange = { setVolumeFromUser(it) }
         DesktopPlayerHost.onOpenConnect = { openSettingsPage(DesktopSettingsPage.CONNECT) }
     }
 
@@ -4549,22 +4593,21 @@ internal fun BitChordDesktopApp(
                             DesktopShortcut.PREVIOUS -> playPrevious()
                             DesktopShortcut.NEXT -> playNext()
                             DesktopShortcut.SEEK_BACKWARD ->
-                                if (selectedSong != null) seekPlayer(playbackEngine.state.value.positionMs - 5_000L)
+                                if (selectedSong != null) seekPlayer(
+                                    (if (phoneRemote.active) phoneRemote.estimatedPositionMs()
+                                    else playbackEngine.state.value.positionMs) - 5_000L,
+                                )
                             DesktopShortcut.SEEK_FORWARD ->
-                                if (selectedSong != null) seekPlayer(playbackEngine.state.value.positionMs + 5_000L)
-                            DesktopShortcut.VOLUME_UP -> {
-                                volume = (volume + 0.05f).coerceIn(0f, 1f)
-                                persistence.saveString("volume", volume.toString())
-                            }
-                            DesktopShortcut.VOLUME_DOWN -> {
-                                volume = (volume - 0.05f).coerceIn(0f, 1f)
-                                persistence.saveString("volume", volume.toString())
-                            }
+                                if (selectedSong != null) seekPlayer(
+                                    (if (phoneRemote.active) phoneRemote.estimatedPositionMs()
+                                    else playbackEngine.state.value.positionMs) + 5_000L,
+                                )
+                            DesktopShortcut.VOLUME_UP ->
+                                setVolumeFromUser((if (phoneRemote.active) phoneRemote.volume else volume) + 0.05f)
+                            DesktopShortcut.VOLUME_DOWN ->
+                                setVolumeFromUser((if (phoneRemote.active) phoneRemote.volume else volume) - 0.05f)
                             DesktopShortcut.SHUFFLE -> setShuffle(!shuffle)
-                            DesktopShortcut.REPEAT -> if (!DesktopListenTogether.state.value.controlsLocked) {
-                                repeatMode = repeatMode.next()
-                                persistence.saveString("repeat_mode", repeatMode.name)
-                            }
+                            DesktopShortcut.REPEAT -> setRepeatModeFromUser(repeatMode.next())
                             DesktopShortcut.HOME -> selectDestination(DesktopDestination.LISTEN_NOW)
                             DesktopShortcut.LYRICS -> overlays.toggleSidePanel(DesktopSidePanel.LYRICS)
                         }
@@ -4653,18 +4696,12 @@ internal fun BitChordDesktopApp(
                             onPrevious = ::playPrevious,
                             onNext = ::playNext,
                             onShuffleChange = ::setShuffle,
-                            onRepeatModeChange = {
-                                repeatMode = it
-                                persistence.saveString("repeat_mode", it.name)
-                            },
+                            onRepeatModeChange = ::setRepeatModeFromUser,
                             onOpenNowPlaying = {
                                 releaseShortcutTextFocus()
                                 overlays.nowPlaying = true
                             },
-                            onVolumeChange = {
-                                volume = it
-                                persistence.saveString("volume", it.toString())
-                            },
+                            onVolumeChange = ::setVolumeFromUser,
                             onOpenAudioOutput = { overlays.audioOutputAnchor = it },
                             onOpenPip = ::openPip,
                             onOpenLyrics = {
@@ -4702,7 +4739,7 @@ internal fun BitChordDesktopApp(
                         position = playerPosition,
                         durationMs = playback.durationMs.takeIf { current?.videoId == playback.song?.videoId } ?: 0L,
                         onSeek = if (!overlays.nowPlaying && (phoneRemote.active || !partyState.controlsLocked)) ::seekPlayer else null,
-                        volume = volume,
+                        volume = if (phoneRemote.active) phoneRemote.volume else volume,
                         muted = muted,
                         onToggleMute = playbackEngine::toggleMute,
                         pipOpen = pipOpen,
@@ -4722,14 +4759,8 @@ internal fun BitChordDesktopApp(
                         onPrevious = ::playPrevious,
                         onNext = ::playNext,
                         onShuffleChange = ::setShuffle,
-                        onRepeatModeChange = {
-                            repeatMode = it
-                            persistence.saveString("repeat_mode", it.name)
-                        },
-                        onVolumeChange = {
-                            volume = it
-                            persistence.saveString("volume", it.toString())
-                        },
+                        onRepeatModeChange = ::setRepeatModeFromUser,
+                        onVolumeChange = ::setVolumeFromUser,
                         onOpenAudioOutput = { overlays.audioOutputAnchor = it },
                         onOpenPip = ::openPip,
                         onOpenLyrics = {
@@ -4939,14 +4970,7 @@ internal fun BitChordDesktopApp(
                             },
                             onToggleShuffle = { setShuffle(!shuffle) },
                             // The phone's order: off, all, one.
-                            onCycleRepeat = {
-                                repeatMode = when (repeatMode) {
-                                    DesktopRepeatMode.OFF -> DesktopRepeatMode.ALL
-                                    DesktopRepeatMode.ALL -> DesktopRepeatMode.ONE
-                                    DesktopRepeatMode.ONE -> DesktopRepeatMode.OFF
-                                }
-                                persistence.saveString("repeat_mode", repeatMode.name)
-                            },
+                            onCycleRepeat = { setRepeatModeFromUser(repeatMode.next()) },
                             onToggleAutoplay = {
                                 setAutoplay(!DesktopAutoplay.enabled(DesktopListenTogether.state.value, autoplay))
                             },
@@ -5565,10 +5589,7 @@ internal fun BitChordDesktopApp(
                                                 shuffle = shuffle,
                                                 onShuffleChange = ::setShuffle,
                                                 repeatMode = repeatMode,
-                                                onRepeatModeChange = {
-                                                    repeatMode = it
-                                                    persistence.saveString("repeat_mode", it.name)
-                                                },
+                                                onRepeatModeChange = ::setRepeatModeFromUser,
                                                 playbackSpeed = playbackSpeed,
                                                 onPlaybackSpeedChange = {
                                                     playbackSpeed = it

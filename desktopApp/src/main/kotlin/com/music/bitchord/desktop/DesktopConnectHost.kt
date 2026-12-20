@@ -1754,15 +1754,15 @@ internal object DesktopConnectHost {
         override fun seek(positionMs: Long) = service.seek(positionMs)
         override fun next() = service.next()
         override fun previous() = service.previous()
-        override fun setVolume(volume: Float) = service.volume(volume.toDouble())
-        override fun setShuffle(shuffle: Boolean) = service.shuffle(shuffle)
+        override fun setVolume(volume: Float) = service.volume(volume.toDouble(), fromRemote = true)
+        override fun setShuffle(shuffle: Boolean) = service.shuffle(shuffle, fromRemote = true)
         override fun setRepeat(repeatMode: String) {
             val loopStatus = when (repeatMode.uppercase()) {
                 ConnectProtocol.REPEAT_ONE -> "Track"
                 ConnectProtocol.REPEAT_ALL -> "Playlist"
                 else -> "None"
             }
-            service.loopStatus(loopStatus)
+            service.loopStatus(loopStatus, fromRemote = true)
         }
 
         override fun loadQueue(
@@ -1811,7 +1811,7 @@ internal fun ConnectTrack.toDesktopConnectSong(): Song = Song(
     queueTier = if (fromAutoplay) QueueTier.AUTOPLAY else QueueTier.USER_QUEUE,
 )
 
-private fun parseDurationTextMs(text: String?): Long? {
+internal fun parseDurationTextMs(text: String?): Long? {
     val parts = text?.trim()?.split(':')?.mapNotNull(String::toLongOrNull) ?: return null
     return when (parts.size) {
         2 -> (parts[0] * 60L + parts[1]) * 1000L

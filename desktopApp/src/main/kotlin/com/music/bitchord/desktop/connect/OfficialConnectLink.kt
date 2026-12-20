@@ -27,6 +27,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -423,7 +425,7 @@ object OfficialConnectHandshake {
         OfficialConnectProtocol.json.encodeToString<OfficialConnectMessage>(message)
 }
 
-/** A live, sealed session with one phone. Block 2 only observes it; the player bridge is Block 3. */
+/** A live, sealed session with one phone. Sends are serialized so sealed counters reach the wire in order. */
 class OfficialConnectLink(
     private val transport: OfficialConnectTransport,
     private val channel: OfficialConnectCrypto.Channel,
@@ -433,16 +435,22 @@ class OfficialConnectLink(
     var closedReason: String? = null
         private set
 
+    private val sendMutex = Mutex()
+
     suspend fun send(message: OfficialConnectMessage) {
         val plain = OfficialConnectProtocol.json
             .encodeToString<OfficialConnectMessage>(message)
             .encodeToByteArray()
-        transport.sendBinary(channel.seal(plain))
+        // Seal and write under one lock: if two coroutines sealed first and
+        // wrote second, the phone's anti-replay counter would drop a frame.
+        sendMutex.withLock {
+            transport.sendBinary(channel.seal(plain))
+        }
     }
 
     /**
      * Reads sealed session frames until the phone closes. Ping is answered;
-     * everything else is reported to [onMessage] and otherwise ignored for now.
+     * everything else is reported to [onMessage] for the player bridge.
      */
     suspend fun run(onMessage: (OfficialConnectMessage) -> Unit) {
         while (true) {

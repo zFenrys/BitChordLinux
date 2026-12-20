@@ -17,6 +17,8 @@ import com.music.bitchord.data.connect.CrossControlLog
 import com.music.bitchord.data.connect.HostIdentityMismatchException
 import com.music.bitchord.data.connect.ProtocolIncompatibleException
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.desktop.connect.Control as OfficialControl
+import com.music.bitchord.desktop.connect.OfficialConnectRepeat
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.websocket.WebSockets
@@ -98,6 +100,10 @@ internal data class PhoneRemotePlaybackState(
     val clockOffsetMs: Long = 0L,
     val sessionId: String? = null,
     val sessionEpoch: Long = 0L,
+    /** True when this remote state came from official Connect, not Cross Control. */
+    val officialConnect: Boolean = false,
+    /** Official Connect automix/playback rate; Cross Control always reports 1. */
+    val playbackRate: Float = 1f,
 ) {
     fun effectiveDurationMs(): Long =
         durationMs.takeIf { it > 0L } ?: track?.durationMs?.takeIf { it > 0L } ?: 0L
@@ -107,7 +113,8 @@ internal data class PhoneRemotePlaybackState(
         if (!isPlaying || isLoading || buffering) return positionMs.coerceAtLeast(0L)
         val serverNow = nowMs + clockOffsetMs
         val elapsed = (serverNow - anchorMs).coerceAtLeast(0L)
-        val est = positionMs.coerceAtLeast(0L) + elapsed
+        val rate = playbackRate.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val est = positionMs.coerceAtLeast(0L) + (elapsed * rate).toLong()
         val cap = effectiveDurationMs()
         return if (cap > 0L) est.coerceAtMost(cap) else est
     }
@@ -115,6 +122,12 @@ internal data class PhoneRemotePlaybackState(
 
 /**
  * Desktop-side client for controlling BitChord Android over LAN Connect.
+ *
+ * The player UI reads [remote] regardless of protocol: Cross Control fills
+ * it from its own session, official Connect fills it through
+ * [applyOfficialRemote] and receives transport commands through the handler
+ * registered by the official player bridge. Only one protocol may own the
+ * remote state at a time.
  *
  * When a Phone is selected as Desktop's Audio Output:
  * - Desktop's local [DesktopPlaybackEngine] is paused/stopped immediately.
@@ -180,6 +193,35 @@ internal object PhoneConnectController {
     private val _remote = MutableStateFlow(PhoneRemotePlaybackState())
     val remote: StateFlow<PhoneRemotePlaybackState> = _remote.asStateFlow()
 
+    @Volatile private var officialControlHandler: ((OfficialControl) -> Unit)? = null
+
+    internal fun setOfficialControlHandler(handler: ((OfficialControl) -> Unit)?) {
+        officialControlHandler = handler
+    }
+
+    /** Official Connect phone is speaker: mirror it in the existing player UI. */
+    internal fun applyOfficialRemote(state: PhoneRemotePlaybackState): Boolean {
+        val current = _remote.value
+        if (current.active && !current.officialConnect) return false
+        _remote.value = state.copy(active = true, officialConnect = true)
+        return true
+    }
+
+    internal fun clearOfficialRemote() {
+        if (_remote.value.officialConnect) {
+            _remote.value = PhoneRemotePlaybackState()
+        }
+    }
+
+    private fun officialActive(): Boolean = _remote.value.run { active && officialConnect }
+
+    private fun sendOfficial(control: OfficialControl): Boolean {
+        if (!officialActive()) return false
+        val handler = officialControlHandler ?: return true
+        handler(control)
+        return true
+    }
+
     private val _autoReconnect = MutableStateFlow(persistence.boolean(KEY_AUTO_RECONNECT, true))
     val autoReconnect: StateFlow<Boolean> = _autoReconnect.asStateFlow()
 
@@ -200,6 +242,7 @@ internal object PhoneConnectController {
     }
 
     private fun restoreOutput(reachableId: String? = null) {
+        if (officialActive()) return
         val service = serviceRef ?: return
         val id = persistence.string(KEY_ROUTE, "").takeIf { it.isNotEmpty() } ?: return
         if (reachableId != null && id != reachableId) return
@@ -404,6 +447,10 @@ internal object PhoneConnectController {
     }
 
     fun connect(deviceId: String, isReconnect: Boolean = false, reconnectAttempt: Int = 0) {
+        if (officialActive()) {
+            _state.update { it.copy(error = "Official Connect is controlling the phone. Disconnect it before using Cross Control.") }
+            return
+        }
         val currentState = _state.value
         if (!isReconnect && (
                 (currentState.connected && currentState.connectedDeviceId == deviceId) ||
@@ -724,6 +771,12 @@ internal object PhoneConnectController {
     }
 
     fun takeLocalOwnership() {
+        if (officialActive()) {
+            // Taking the music back is official Load/Release handoff (Block 4).
+            // Clearing the mirror here would leave two speakers.
+            DesktopTrackLog.log("connect: local ownership ignored while official phone is speaker")
+            return
+        }
         if (_state.value.run { connected || connectingDeviceId != null } || _remote.value.active) {
             disconnect(resumeHere = false)
         } else {
@@ -912,35 +965,82 @@ internal object PhoneConnectController {
 
     // ---- Transport commands sent from Desktop UI -> Phone -----------------------
 
-    fun play() = sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_PLAY))
-    fun pause() = sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_PAUSE))
-    fun togglePlayPause() = sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_TOGGLE_PLAY_PAUSE))
-    fun next() = sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_NEXT))
-    fun previous() = sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_PREVIOUS))
+    fun play() {
+        if (sendOfficial(OfficialControl(action = "play"))) {
+            _remote.update { it.copy(isPlaying = true, anchorMs = System.currentTimeMillis()) }
+            return
+        }
+        sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_PLAY))
+    }
+
+    fun pause() {
+        if (officialActive()) {
+            _remote.update { it.copy(positionMs = it.estimatedPositionMs(), isPlaying = false) }
+            sendOfficial(OfficialControl(action = "pause"))
+            return
+        }
+        sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_PAUSE))
+    }
+
+    fun togglePlayPause() {
+        if (officialActive()) {
+            if (_remote.value.isPlaying) pause() else play()
+            return
+        }
+        sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_TOGGLE_PLAY_PAUSE))
+    }
+
+    fun next() {
+        if (sendOfficial(OfficialControl(action = "next"))) return
+        sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_NEXT))
+    }
+
+    fun previous() {
+        if (sendOfficial(OfficialControl(action = "previous"))) return
+        sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_PREVIOUS))
+    }
+
     fun seek(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         _remote.update { it.copy(positionMs = clamped, anchorMs = System.currentTimeMillis() + it.clockOffsetMs) }
+        if (sendOfficial(OfficialControl(action = "seek", positionMs = clamped))) return
         sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_SEEK, positionMs = clamped))
     }
 
     fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
         _remote.update { it.copy(volume = clamped) }
+        if (sendOfficial(OfficialControl(action = "volume", volume = clamped))) return
         sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_SET_VOLUME, volume = clamped))
     }
 
     fun setRepeat(repeatMode: String) {
         _remote.update { it.copy(repeatMode = repeatMode) }
+        val official = when (repeatMode.uppercase()) {
+            ConnectProtocol.REPEAT_ALL -> OfficialConnectRepeat.ALL
+            ConnectProtocol.REPEAT_ONE -> OfficialConnectRepeat.ONE
+            else -> OfficialConnectRepeat.OFF
+        }
+        if (sendOfficial(OfficialControl(action = "repeat", repeat = official))) return
         sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_SET_REPEAT, repeatMode = repeatMode))
     }
 
     fun setShuffle(shuffle: Boolean) {
         _remote.update { it.copy(shuffle = shuffle) }
+        if (sendOfficial(OfficialControl(action = "shuffle", shuffle = shuffle))) return
         sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_SET_SHUFFLE, shuffle = shuffle))
     }
 
     fun loadQueue(tracks: List<ConnectTrack>, index: Int, positionMs: Long = 0L, play: Boolean = true) {
         if (tracks.isEmpty()) return
+        if (officialActive()) {
+            // Block 3 is remote control only: jumping inside the phone queue
+            // is a Control; loading a new queue onto the phone is Load
+            // handoff (Block 4) and must not happen by accident here.
+            val target = tracks.getOrNull(index.coerceIn(tracks.indices)) ?: return
+            sendOfficial(OfficialControl(action = "jump", id = target.videoId, index = index))
+            return
+        }
         sendControl(
             ConnectClientFrame.control(
                 action = ConnectProtocol.ACTION_LOAD_QUEUE,
@@ -953,6 +1053,7 @@ internal object PhoneConnectController {
     }
 
     fun jumpTo(videoId: String, index: Int? = null, positionMs: Long = 0L, play: Boolean = true) {
+        if (sendOfficial(OfficialControl(action = "jump", id = videoId, index = index))) return
         sendControl(
             ConnectClientFrame.control(
                 action = ConnectProtocol.ACTION_JUMP_TO,
@@ -1309,6 +1410,10 @@ internal object PhoneConnectController {
     }
 
     fun selectLocalOutput() {
+        if (officialActive()) {
+            DesktopPlayerHost.showMessage("Playing on phone via Official Connect — disconnect it in Cross Control settings to play here")
+            return
+        }
         if (session == null) {
             takeLocalOwnership()
             return

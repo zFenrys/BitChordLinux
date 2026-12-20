@@ -76,10 +76,10 @@ internal fun DesktopBackgroundPlaybackHost(
             onPlayPause = service::togglePlayPause,
             onNext = service::next,
             onPrevious = service::previous,
-            onShuffleChanged = service::shuffle,
-            onLoopStatusChanged = service::loopStatus,
+            onShuffleChanged = { service.shuffle(it) },
+            onLoopStatusChanged = { service.loopStatus(it) },
             onRateChanged = service::rate,
-            onVolumeChanged = service::volume,
+            onVolumeChanged = { service.volume(it) },
             onSeek = service::seek,
             onOpenUri = service::openUri,
         )
@@ -90,7 +90,11 @@ internal fun DesktopBackgroundPlaybackHost(
     }
     DisposableEffect(service) {
         DesktopConnectHost.attach(service)
-        onDispose { DesktopConnectHost.detach(service) }
+        OfficialConnectPlayerBridge.attach(service)
+        onDispose {
+            OfficialConnectPlayerBridge.detach(service)
+            DesktopConnectHost.detach(service)
+        }
     }
 
     // Preserve the player's clock, metadata and lyrics while the main UI is hidden.
