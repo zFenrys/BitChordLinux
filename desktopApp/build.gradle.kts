@@ -637,6 +637,11 @@ compose.desktop {
     application {
         mainClass = composeMainClass
         jvmArgs("-Xms64m", "-Xmx768m")
+        // YouTube stream URLs are bound to the resolving IP family; a resolver
+        // answer over IPv6 with the body fetched over IPv4 (or the reverse,
+        // common behind a VPN split tunnel) gets the body throttled to a
+        // stall. Pin the whole app to IPv4 so resolve and fetch agree.
+        jvmArgs("-Djava.net.preferIPv4Stack=true")
         jvmArgs(
             "-XX:MaxDirectMemorySize=128m",
             "-XX:ReservedCodeCacheSize=128m",
