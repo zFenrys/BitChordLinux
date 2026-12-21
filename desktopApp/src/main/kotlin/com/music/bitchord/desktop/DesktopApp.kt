@@ -5331,7 +5331,7 @@ internal fun BitChordDesktopApp(
                                             if (signInError != null || accounts.isEmpty()) {
                                                 welcomeError = signInError ?: "Could not connect YouTube Music."
                                             }
-                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        } catch (_: kotlinx.coroutines.CancellationException) {
                                             welcomeError = "YouTube Music sign-in was cancelled. You can retry."
                                         } catch (failure: Exception) {
                                             welcomeError = failure.message ?: "Could not connect YouTube Music."
@@ -5356,7 +5356,7 @@ internal fun BitChordDesktopApp(
                                             DesktopSpotifyLibraryAuth.warmTokens()
                                             spotifyCanvasCookie = cookie
                                             spotifyReloads++
-                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        } catch (_: kotlinx.coroutines.CancellationException) {
                                             welcomeError = "Spotify sign-in was cancelled. You can retry."
                                         } catch (failure: Exception) {
                                             welcomeError = failure.message ?: "Could not connect Spotify."
@@ -5372,7 +5372,7 @@ internal fun BitChordDesktopApp(
                                         DesktopWelcomeOnboarding.complete(welcomeLaunch)
                                         showFirstLaunchWelcome = false
                                         welcomeError = null
-                                    } catch (failure: Exception) {
+                                    } catch (_: Exception) {
                                         welcomeError = "Could not save welcome status. Please retry."
                                     }
                                 }

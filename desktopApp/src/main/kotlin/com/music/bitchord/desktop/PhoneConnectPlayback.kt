@@ -656,13 +656,14 @@ internal object PhoneConnectController {
                 if (connectionGeneration != routeGeneration) return@launch
                 failureReason = ConnectFailureReason.NETWORK_UNREACHABLE
                 disconnectError = failureReason.userMessage(saved.name)
-            } catch (e: HostIdentityMismatchException) {
+            } catch (_: HostIdentityMismatchException) {
                 failureReason = ConnectFailureReason.IDENTITY_MISMATCH
                 disconnectError = failureReason.userMessage(saved.name)
                 CrossControlLog.record(CrossControlLog.CAT_AUTH, "Host identity mismatch for ${saved.name}", sessionId = currentSessionId)
-            } catch (e: ProtocolIncompatibleException) {
+            } catch (_: ProtocolIncompatibleException) {
                 failureReason = ConnectFailureReason.PROTOCOL_INCOMPATIBLE
                 disconnectError = failureReason.userMessage(saved.name)
+                CrossControlLog.record(CrossControlLog.CAT_AUTH, "Protocol incompatible for ${saved.name}", sessionId = currentSessionId)
             } catch (e: Exception) {
                 failureReason = classifyFailure(e)
                 disconnectError = failureReason.userMessage(saved.name)
