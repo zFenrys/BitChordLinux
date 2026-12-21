@@ -22,6 +22,28 @@ import java.nio.file.attribute.PosixFilePermissions
  * installed copy).
  */
 internal object DesktopSingleInstance {
+    /** What a later launch asks the running copy to do. */
+    enum class Command(val code: Byte) {
+        RAISE(1),
+        VOLUME_UP(2),
+        VOLUME_DOWN(3),
+        ;
+
+        companion object {
+            fun fromCode(code: Byte): Command = entries.firstOrNull { it.code == code } ?: RAISE
+        }
+    }
+
+    /**
+     * Volume step for `--volume-up` / `--volume-down`, set once the playback
+     * service exists. This is the global-shortcut route on KDE Wayland, where
+     * the compositor owns global keys and the app cannot grab them itself:
+     * KDE runs the binary with the flag, the second copy signals this socket
+     * and exits without raising the window.
+     */
+    @Volatile
+    var onVolumeDelta: ((Float) -> Unit)? = null
+
     private val directory: Path by lazy {
         val runtime = System.getenv("XDG_RUNTIME_DIR")?.takeIf { it.isNotBlank() }
         val user = System.getProperty("user.name").orEmpty().ifBlank { "user" }
@@ -35,7 +57,7 @@ internal object DesktopSingleInstance {
     private var server: ServerSocketChannel? = null
 
     /** True: this is the first copy, carry on starting. False: the running copy was asked to show itself. */
-    fun acquireOrSignal(): Boolean {
+    fun acquireOrSignal(command: Command = Command.RAISE): Boolean {
         if (System.getenv("BITCHORD_ALLOW_MULTIPLE") == "1") return true
         return runCatching {
             Files.createDirectories(directory)
@@ -49,7 +71,7 @@ internal object DesktopSingleInstance {
                 true
             } else {
                 ch.close()
-                !signalRunningCopy()
+                !signalRunningCopy(command)
             }
         }.getOrDefault(true)
     }
@@ -63,7 +85,16 @@ internal object DesktopSingleInstance {
         Thread({
             while (s.isOpen) {
                 try {
-                    s.accept().use { DesktopWindowVisibility.raise() }
+                    s.accept().use { client ->
+                        val buffer = ByteBuffer.allocate(1)
+                        val read = client.read(buffer)
+                        val command = if (read > 0) Command.fromCode(buffer.get(0)) else Command.RAISE
+                        when (command) {
+                            Command.RAISE -> DesktopWindowVisibility.raise()
+                            Command.VOLUME_UP -> onVolumeDelta?.invoke(VOLUME_STEP)
+                            Command.VOLUME_DOWN -> onVolumeDelta?.invoke(-VOLUME_STEP)
+                        }
+                    }
                 } catch (_: Exception) {
                     if (!s.isOpen) break
                 }
@@ -72,13 +103,13 @@ internal object DesktopSingleInstance {
     }
 
     /** The first copy may still be starting up, so retry for a few seconds. */
-    private fun signalRunningCopy(): Boolean {
+    private fun signalRunningCopy(command: Command): Boolean {
         val socket = directory.resolve("instance.sock")
         repeat(20) {
             try {
                 SocketChannel.open(StandardProtocolFamily.UNIX).use { c ->
                     c.connect(UnixDomainSocketAddress.of(socket))
-                    c.write(ByteBuffer.wrap(byteArrayOf(1)))
+                    c.write(ByteBuffer.wrap(byteArrayOf(command.code)))
                 }
                 return true
             } catch (_: Exception) {
@@ -87,4 +118,7 @@ internal object DesktopSingleInstance {
         }
         return false
     }
+
+    /** Same 5% step as the in-app Alt+Up/Down volume shortcuts. */
+    const val VOLUME_STEP = 0.05f
 }

@@ -56,6 +56,29 @@ fun main(args: Array<String>) {
     if ("--potoken-helper" in args) {
         kotlin.system.exitProcess(DesktopPoTokenHelperMain.run())
     }
+    // Global volume shortcut (KDE Wayland: the compositor owns global keys, so
+    // KDE runs `BitChord --volume-up` / `--volume-down` on Ctrl+Alt+PageUp/
+    // PageDown). Signal the running copy and exit without raising its window;
+    // with no copy running, just move the persisted volume and exit instead of
+    // launching the whole app for one key press.
+    val volumeCommand = when {
+        "--volume-up" in args -> DesktopSingleInstance.Command.VOLUME_UP
+        "--volume-down" in args -> DesktopSingleInstance.Command.VOLUME_DOWN
+        else -> null
+    }
+    if (volumeCommand != null) {
+        if (DesktopSingleInstance.acquireOrSignal(volumeCommand)) {
+            val persistence = DesktopPersistence()
+            val current = persistence.string("volume", "1.0").toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
+            val delta = if (volumeCommand == DesktopSingleInstance.Command.VOLUME_UP) {
+                DesktopSingleInstance.VOLUME_STEP
+            } else {
+                -DesktopSingleInstance.VOLUME_STEP
+            }
+            persistence.saveString("volume", (current + delta).coerceIn(0f, 1f).toString())
+        }
+        kotlin.system.exitProcess(0)
+    }
     // A second launch (AppImage, .desktop, package) must bring the running window forward, not start another copy.
     if (!DesktopSingleInstance.acquireOrSignal()) kotlin.system.exitProcess(0)
     DesktopStartupDiagnostics.processEntry()
@@ -92,6 +115,15 @@ fun main(args: Array<String>) {
     )
     // Unlike the main Window, this service survives tray/PiP transitions.
     val playbackService = DesktopPlaybackService(preferences)
+    // `--volume-up` / `--volume-down` from a KDE global shortcut land here.
+    // Goes through the service, so it works with the window hidden in the tray
+    // and routes to the phone when the phone is the speaker, exactly like the
+    // in-app volume keys.
+    DesktopSingleInstance.onVolumeDelta = { delta ->
+        val remote = PhoneConnectController.remote.value
+        val current = if (remote.active) remote.volume else DesktopPlayerHost.volumeLevel.value
+        playbackService.volume((current + delta).coerceIn(0f, 1f).toDouble())
+    }
     // Resolve System mode before Compose paints so the initial palette is correct.
     DesktopTheme.initialize()
     DesktopStartupDiagnostics.record(

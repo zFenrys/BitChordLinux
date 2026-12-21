@@ -35,6 +35,11 @@ internal enum class DesktopShortcut(
     SEEK_FORWARD(DesktopShortcutCategory.PLAYBACK, "Seek forward", KeyEvent.VK_RIGHT, shift = true, keyLabel = "→"),
     VOLUME_UP(DesktopShortcutCategory.PLAYBACK, "Volume up", KeyEvent.VK_UP, alt = true, keyLabel = "↑"),
     VOLUME_DOWN(DesktopShortcutCategory.PLAYBACK, "Volume down", KeyEvent.VK_DOWN, alt = true, keyLabel = "↓"),
+    // Same actions on Ctrl+Alt+PageUp/PageDown, so the in-app binding matches the
+    // KDE global shortcut that runs `BitChord --volume-up` / `--volume-down`
+    // (Wayland gives the app no way to grab keys system-wide by itself).
+    VOLUME_UP_PAGE(DesktopShortcutCategory.PLAYBACK, "Volume up", KeyEvent.VK_PAGE_UP, ctrl = true, alt = true, keyLabel = "PgUp"),
+    VOLUME_DOWN_PAGE(DesktopShortcutCategory.PLAYBACK, "Volume down", KeyEvent.VK_PAGE_DOWN, ctrl = true, alt = true, keyLabel = "PgDn"),
     SHUFFLE(DesktopShortcutCategory.PLAYBACK, "Shuffle", KeyEvent.VK_S, alt = true, keyLabel = "S"),
     REPEAT(DesktopShortcutCategory.PLAYBACK, "Repeat", KeyEvent.VK_R, alt = true, keyLabel = "R"),
     HOME(DesktopShortcutCategory.NAVIGATION, "Home", KeyEvent.VK_H, alt = true, shift = true, keyLabel = "H"),

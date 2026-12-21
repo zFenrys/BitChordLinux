@@ -4626,9 +4626,9 @@ internal fun BitChordDesktopApp(
                                     (if (phoneRemote.active) phoneRemote.estimatedPositionMs()
                                     else playbackEngine.state.value.positionMs) + 5_000L,
                                 )
-                            DesktopShortcut.VOLUME_UP ->
+                            DesktopShortcut.VOLUME_UP, DesktopShortcut.VOLUME_UP_PAGE ->
                                 setVolumeFromUser((if (phoneRemote.active) phoneRemote.volume else volume) + 0.05f)
-                            DesktopShortcut.VOLUME_DOWN ->
+                            DesktopShortcut.VOLUME_DOWN, DesktopShortcut.VOLUME_DOWN_PAGE ->
                                 setVolumeFromUser((if (phoneRemote.active) phoneRemote.volume else volume) - 0.05f)
                             DesktopShortcut.SHUFFLE -> setShuffle(!shuffle)
                             DesktopShortcut.REPEAT -> setRepeatModeFromUser(repeatMode.next())

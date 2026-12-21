@@ -24,8 +24,16 @@ class DesktopQuickSearchIntegrationTest {
         assertNull(dispatcher.dispatch(key, false, true, false))
     }
 
+    @Test fun volumePageKeysMatchCtrlAltPageUpDown() {
+        assertEquals(DesktopShortcut.VOLUME_UP_PAGE,
+            DesktopShortcut.matching(KeyEvent.VK_PAGE_UP, ctrl = true, alt = true, shift = false))
+        assertEquals(DesktopShortcut.VOLUME_DOWN_PAGE,
+            DesktopShortcut.matching(KeyEvent.VK_PAGE_DOWN, ctrl = true, alt = true, shift = false))
+        assertNull(DesktopShortcut.matching(KeyEvent.VK_PAGE_UP, ctrl = false, alt = false, shift = false))
+    }
+
     @Test fun oldSearchBindingAndCanonicalShortcutCountAreUnchanged() {
-        assertEquals(14, DesktopShortcut.entries.size)
+        assertEquals(16, DesktopShortcut.entries.size)
         assertEquals(DesktopShortcut.SEARCH_PAGE,
             DesktopShortcut.matching(KeyEvent.VK_L, ctrl = true, alt = false, shift = true))
         assertEquals(DesktopShortcut.QUICK_SEARCH,
