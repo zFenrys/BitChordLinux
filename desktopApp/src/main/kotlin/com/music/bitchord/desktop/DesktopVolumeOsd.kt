@@ -91,7 +91,6 @@ internal fun DesktopVolumeOsdWindow() {
         // keyboard focus from whatever app the user is in when the OSD appears.
         DisposableEffect(window) {
             window.focusableWindowState = false
-            window.autoRequestFocus = false
             // Utility windows stay out of the taskbar; best effort, the peer
             // may already be displayable by the time this runs.
             runCatching { window.type = java.awt.Window.Type.UTILITY }
