@@ -41,4 +41,33 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.3.20" apply false
     id("org.jetbrains.kotlin.plugin.serialization") version "2.3.20" apply false
     id("org.jetbrains.compose") version "1.10.3" apply false
+    id("io.gitlab.arturbosch.detekt") version "1.23.8"
+}
+
+// Detekt: static analysis, report-only for now. It must not break the build
+// while the existing codebase is triaged; tighten maxIssues later.
+detekt {
+    buildUponDefaultConfig = true
+    allRules = false
+    config.setFrom(files("$rootDir/config/detekt/detekt.yml"))
+    baseline = file("$rootDir/config/detekt/baseline.xml")
+    source.setFrom(
+        files(
+            "shared/src",
+            "desktopApp/src",
+            "desktopUi/src",
+            "desktopRuntime/src",
+        ),
+    )
+}
+
+tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
+    ignoreFailures = true
+    reports {
+        html.required.set(true)
+        xml.required.set(false)
+        txt.required.set(true)
+        sarif.required.set(false)
+        md.required.set(false)
+    }
 }
