@@ -4626,10 +4626,24 @@ internal fun BitChordDesktopApp(
                                     (if (phoneRemote.active) phoneRemote.estimatedPositionMs()
                                     else playbackEngine.state.value.positionMs) + 5_000L,
                                 )
-                            DesktopShortcut.VOLUME_UP, DesktopShortcut.VOLUME_UP_PAGE ->
+                            DesktopShortcut.VOLUME_UP ->
                                 setVolumeFromUser((if (phoneRemote.active) phoneRemote.volume else volume) + 0.05f)
-                            DesktopShortcut.VOLUME_DOWN, DesktopShortcut.VOLUME_DOWN_PAGE ->
+                            DesktopShortcut.VOLUME_DOWN ->
                                 setVolumeFromUser((if (phoneRemote.active) phoneRemote.volume else volume) - 0.05f)
+                            // Ctrl+Alt+PageUp/PageDown mirror the KDE global shortcut,
+                            // OSD included; Alt+Up/Down stay quiet in-app keys.
+                            DesktopShortcut.VOLUME_UP_PAGE -> {
+                                val next = ((if (phoneRemote.active) phoneRemote.volume else volume) + 0.05f)
+                                    .coerceIn(0f, 1f)
+                                setVolumeFromUser(next)
+                                DesktopVolumeOsd.show(next)
+                            }
+                            DesktopShortcut.VOLUME_DOWN_PAGE -> {
+                                val next = ((if (phoneRemote.active) phoneRemote.volume else volume) - 0.05f)
+                                    .coerceIn(0f, 1f)
+                                setVolumeFromUser(next)
+                                DesktopVolumeOsd.show(next)
+                            }
                             DesktopShortcut.SHUFFLE -> setShuffle(!shuffle)
                             DesktopShortcut.REPEAT -> setRepeatModeFromUser(repeatMode.next())
                             DesktopShortcut.HOME -> selectDestination(DesktopDestination.LISTEN_NOW)

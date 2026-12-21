@@ -122,7 +122,9 @@ fun main(args: Array<String>) {
     DesktopSingleInstance.onVolumeDelta = { delta ->
         val remote = PhoneConnectController.remote.value
         val current = if (remote.active) remote.volume else DesktopPlayerHost.volumeLevel.value
-        playbackService.volume((current + delta).coerceIn(0f, 1f).toDouble())
+        val next = (current + delta).coerceIn(0f, 1f)
+        playbackService.volume(next.toDouble())
+        DesktopVolumeOsd.show(next)
     }
     // Resolve System mode before Compose paints so the initial palette is correct.
     DesktopTheme.initialize()
@@ -218,6 +220,9 @@ private fun desktopMain(
     // Background transport services and PiP stay independent of main-window visibility.
     if (backgroundReady) DesktopBackgroundPlaybackHost(playbackService, pipHost)
     DesktopPipHostWindow(pipHost, x11WindowScale)
+    // Volume OSD lives outside the main Window so it shows with the app in
+    // the tray (or its window disposed) and never raises/steals focus.
+    DesktopVolumeOsdWindow()
     // Keep the main Window IN composition when hidden to tray or PiP, just like 1.9.3,
     // unless the dispose-window experiment is enabled (see above).
     if (!windowDisposed) Window(
