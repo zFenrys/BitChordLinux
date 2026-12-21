@@ -80,6 +80,6 @@ internal object DesktopVolumeOsd {
 
     private fun bar(percent: Int): String {
         val filled = (percent / 10).coerceIn(0, 10)
-        return "█".repeat(filled) + "░".repeat(10 - filled)
+        return "▰".repeat(filled) + "▱".repeat(10 - filled)
     }
 }
