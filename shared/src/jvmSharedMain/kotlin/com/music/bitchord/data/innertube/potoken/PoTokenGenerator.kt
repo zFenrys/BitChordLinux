@@ -70,7 +70,7 @@ class PoTokenGenerator(
             withTimeout(POTOKEN_TIMEOUT_MS) {
                 getWebClientPoToken(videoId, sessionId, forceRecreate = false)
             }
-        } catch (e: TimeoutCancellationException) {
+        } catch (_: TimeoutCancellationException) {
             TrackLog.w(TAG, "poToken generation timed out after ${POTOKEN_TIMEOUT_MS}ms; proceeding without PoToken")
             clearGenerator()
             null

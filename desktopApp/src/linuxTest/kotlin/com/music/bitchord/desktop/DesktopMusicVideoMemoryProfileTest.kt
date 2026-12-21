@@ -35,6 +35,7 @@ import org.junit.Assume.assumeTrue
 
 /** Opt-in visible-window profile. Uses the production software decoder, session and painter. */
 class DesktopMusicVideoMemoryProfileTest {
+    @Suppress("FunctionNaming") // JNA names must match the C symbols
     interface Allocator : Library {
         fun fopen(path: String, mode: String): Pointer?
         fun malloc_info(options: Int, file: Pointer): Int

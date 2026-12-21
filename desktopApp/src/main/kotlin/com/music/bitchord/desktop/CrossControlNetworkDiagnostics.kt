@@ -2,7 +2,6 @@ package com.music.bitchord.desktop
 
 import com.music.bitchord.data.connect.ConnectFailureReason
 import com.music.bitchord.data.connect.ConnectProtocol
-import com.music.bitchord.data.connect.CrossControlConnectionState
 import com.music.bitchord.data.connect.CrossControlLog
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
@@ -12,7 +11,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File

@@ -771,7 +771,7 @@ object OfficialConnectController {
                     status = "Connected to ${greeting.hello.name}.",
                 )
             }
-        } catch (error: CancellationException) {
+        } catch (_: CancellationException) {
             _state.update { snapshot ->
                 if (!snapshot.enabled) {
                     snapshot.copy(

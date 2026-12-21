@@ -121,6 +121,7 @@ internal object DesktopPageMemoryPolicy {
         }
     }
 
+    @Suppress("FunctionNaming") // JNA names must match the C symbols
     private interface LinuxLibC : com.sun.jna.Library {
         fun malloc_trim(pad: Long): Int
         companion object {
