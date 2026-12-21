@@ -5,9 +5,7 @@ import com.music.bitchord.data.connect.ConnectCrypto
 import com.music.bitchord.data.connect.ConnectFailureReason
 import com.music.bitchord.data.connect.ConnectHostInfo
 import com.music.bitchord.data.connect.ConnectPairLink
-import com.music.bitchord.data.connect.ConnectPlaybackState
 import com.music.bitchord.data.connect.ConnectProtocol
-import com.music.bitchord.data.connect.ConnectQueueState
 import com.music.bitchord.data.connect.ConnectSecureChannel
 import com.music.bitchord.data.connect.ConnectServerFrame
 import com.music.bitchord.data.connect.ConnectTrack
@@ -16,7 +14,6 @@ import com.music.bitchord.data.connect.CrossControlConnectionState
 import com.music.bitchord.data.connect.CrossControlLog
 import com.music.bitchord.data.connect.HostIdentityMismatchException
 import com.music.bitchord.data.connect.ProtocolIncompatibleException
-import com.music.bitchord.data.model.Song
 import com.music.bitchord.desktop.connect.Control as OfficialControl
 import com.music.bitchord.desktop.connect.OfficialConnectRepeat
 import io.ktor.client.HttpClient

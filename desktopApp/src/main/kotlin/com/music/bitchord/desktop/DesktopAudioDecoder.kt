@@ -44,15 +44,7 @@ import org.bytedeco.ffmpeg.global.avutil.av_dict_set
 import org.bytedeco.ffmpeg.global.avutil.av_frame_alloc
 import org.bytedeco.ffmpeg.global.avutil.av_get_bytes_per_sample
 import org.bytedeco.ffmpeg.global.avutil.av_strerror
-import org.bytedeco.ffmpeg.global.avutil.av_malloc
-import org.bytedeco.ffmpeg.global.avutil.av_free
-import org.bytedeco.ffmpeg.avformat.AVIOContext
-import org.bytedeco.ffmpeg.avformat.Read_packet_Pointer_BytePointer_int
-import org.bytedeco.ffmpeg.avformat.Seek_Pointer_long_int
-import org.bytedeco.ffmpeg.global.avformat.AVSEEK_SIZE
 import org.bytedeco.ffmpeg.global.avformat.avformat_alloc_context
-import org.bytedeco.ffmpeg.global.avformat.avio_alloc_context
-import org.bytedeco.ffmpeg.global.avformat.avio_context_free
 import org.bytedeco.javacpp.Pointer
 import org.bytedeco.ffmpeg.global.avutil.av_frame_free
 import org.bytedeco.ffmpeg.global.avutil.av_log_set_level

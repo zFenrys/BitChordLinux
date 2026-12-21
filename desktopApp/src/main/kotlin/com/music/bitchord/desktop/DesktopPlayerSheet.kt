@@ -1,6 +1,5 @@
 package com.music.bitchord.desktop
 
-import com.music.bitchord.ui.cursor.clickable
 import androidx.compose.foundation.clickable as plainClickable
 import com.music.bitchord.desktop.icons.DesktopIcons
 

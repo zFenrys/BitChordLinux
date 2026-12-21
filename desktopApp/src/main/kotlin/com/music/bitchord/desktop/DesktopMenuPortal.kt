@@ -1,6 +1,5 @@
 package com.music.bitchord.desktop
 
-import com.music.bitchord.ui.cursor.clickable
 import androidx.compose.foundation.clickable as plainClickable
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween

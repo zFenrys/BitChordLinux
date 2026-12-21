@@ -1,7 +1,6 @@
 package com.music.bitchord.desktop
 
 import com.music.bitchord.ui.cursor.TextButton
-import com.music.bitchord.ui.cursor.clickable
 import com.music.bitchord.ui.screens.desktopTopScrollFade
 
 import com.music.bitchord.data.lyrics.TRANSLATION_LANGUAGES
