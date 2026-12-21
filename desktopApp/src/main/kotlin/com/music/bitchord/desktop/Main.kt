@@ -220,9 +220,8 @@ private fun desktopMain(
     // Background transport services and PiP stay independent of main-window visibility.
     if (backgroundReady) DesktopBackgroundPlaybackHost(playbackService, pipHost)
     DesktopPipHostWindow(pipHost, x11WindowScale)
-    // Volume OSD lives outside the main Window so it shows with the app in
-    // the tray (or its window disposed) and never raises/steals focus.
-    DesktopVolumeOsdWindow()
+    // Volume feedback is Plasma's own OSD over D-Bus (DesktopVolumeOsd), so
+    // there is no extra BitChord window to compose here.
     // Keep the main Window IN composition when hidden to tray or PiP, just like 1.9.3,
     // unless the dispose-window experiment is enabled (see above).
     if (!windowDisposed) Window(

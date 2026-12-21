@@ -1,183 +1,85 @@
 package com.music.bitchord.desktop
 
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Window
-import androidx.compose.ui.window.WindowPosition
-import androidx.compose.ui.window.rememberWindowState
-import com.music.bitchord.desktop.icons.DesktopIcons
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import org.jetbrains.compose.resources.painterResource
+import org.freedesktop.dbus.annotations.DBusInterfaceName
+import org.freedesktop.dbus.connections.impl.DBusConnection
+import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
+import org.freedesktop.dbus.interfaces.DBusInterface
 
 /**
- * KDE-style volume OSD: a small always-on-top overlay at screen center showing
- * the new level after Ctrl+Alt+PageUp/PageDown (in-app or via the KDE global
- * shortcut running `--volume-up` / `--volume-down`). It never takes focus and
- * dismisses itself; repeated presses just refresh the level and the timer.
+ * Plasma's own on-screen display service, owned by plasmashell. This is the
+ * same center-screen OSD KDE uses for volume/brightness: no BitChord window,
+ * no focus change, and Plasma owns showing, refreshing and hiding it.
  */
-internal object DesktopVolumeOsd {
-    data class State(val volume: Float, val token: Long)
-
-    private val _state = MutableStateFlow<State?>(null)
-    val state: StateFlow<State?> = _state.asStateFlow()
-
-    fun show(volume: Float) {
-        _state.value = State(volume.coerceIn(0f, 1f), System.nanoTime())
-    }
-
-    fun dismiss(token: Long) {
-        if (_state.value?.token == token) _state.value = null
-    }
+@DBusInterfaceName("org.kde.osdService")
+internal interface KdeOsdService : DBusInterface {
+    fun showText(icon: String, text: String)
 }
 
-@Composable
-internal fun DesktopVolumeOsdWindow() {
-    val osd by DesktopVolumeOsd.state.collectAsState()
-    val appIcon by DesktopAppIconSettings.selected.collectAsState()
-    val current = osd ?: return
-
-    LaunchedEffect(current.token) {
-        delay(1_400L)
-        DesktopVolumeOsd.dismiss(current.token)
+/**
+ * Volume feedback for Ctrl+Alt+PageUp/PageDown, in-app and via the KDE global
+ * shortcut running `--volume-up` / `--volume-down`.
+ *
+ * Deliberately not `volumeChanged(percent)`: that is Plasma's system-volume
+ * bar with no label, so it would be indistinguishable from the system keys.
+ * `showText` keeps the native KDE OSD while naming BitChord, with a block bar
+ * in the text so the level still reads at a glance.
+ */
+internal object DesktopVolumeOsd {
+    private val worker: ExecutorService by lazy {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "bitchord-volume-osd").apply { isDaemon = true }
+        }
     }
 
-    val state = rememberWindowState(
-        position = WindowPosition.Aligned(Alignment.Center),
-        width = 280.dp,
-        height = 104.dp,
-    )
-    Window(
-        onCloseRequest = { DesktopVolumeOsd.dismiss(current.token) },
-        state = state,
-        visible = true,
-        title = "BitChord volume",
-        undecorated = true,
-        transparent = true,
-        resizable = false,
-        focusable = false,
-        alwaysOnTop = true,
-    ) {
-        // Belt and braces on top of focusable=false: the AWT peer must not grab
-        // keyboard focus from whatever app the user is in when the OSD appears.
-        DisposableEffect(window) {
-            window.focusableWindowState = false
-            // Utility windows stay out of the taskbar; best effort, the peer
-            // may already be displayable by the time this runs.
-            runCatching { window.type = java.awt.Window.Type.UTILITY }
-            onDispose { }
-        }
-        MaterialTheme(colorScheme = desktopColorScheme(), typography = desktopTypography()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    shadowElevation = 12.dp,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    Column(
-                        Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                // App icon + name: this is BitChord's volume,
-                                // not the system volume KDE shows the same way.
-                                Image(
-                                    painter = painterResource(appIcon.resource),
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(RoundedCornerShape(9.dp)),
-                                )
-                                Column {
-                                    Text(
-                                        "BitChord",
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        "Volume",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector = when {
-                                        current.volume <= 0f -> DesktopIcons.Audio.VolumeOff
-                                        current.volume < 0.5f -> DesktopIcons.Audio.VolumeDown
-                                        else -> DesktopIcons.Audio.VolumeUp
-                                    },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Text(
-                                    "${(current.volume * 100).roundToInt()}%",
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                        ) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth(current.volume)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(MaterialTheme.colorScheme.primary),
-                            )
-                        }
-                    }
+    // Only touched on [worker].
+    private var connection: DBusConnection? = null
+    private var service: KdeOsdService? = null
+    private var lastFailureLogAt = 0L
+
+    fun show(volume: Float) {
+        if (!DesktopPlatform.isLinux) return
+        val percent = (volume.coerceIn(0f, 1f) * 100).roundToInt()
+        worker.execute {
+            runCatching {
+                val remote = service ?: run {
+                    val bus = DBusConnectionBuilder.forSessionBus().withShared(false).build()
+                    connection = bus
+                    bus.getRemoteObject(
+                        "org.kde.plasmashell",
+                        "/org/kde/osdService",
+                        KdeOsdService::class.java,
+                    ).also { service = it }
+                }
+                remote.showText(iconFor(percent), "BitChord volume ${bar(percent)} $percent%")
+            }.onFailure { failure ->
+                // No Plasma (or plasmashell restarting): volume already
+                // changed, feedback is best-effort. Drop the cached service
+                // so the next press reconnects, and do not spam the log on
+                // repeated presses.
+                runCatching { connection?.close() }
+                connection = null
+                service = null
+                val now = System.nanoTime()
+                if (now - lastFailureLogAt > 60_000_000_000L) {
+                    lastFailureLogAt = now
+                    DesktopTrackLog.log("volume OSD unavailable: ${failure.message}")
                 }
             }
         }
+    }
+
+    private fun iconFor(percent: Int): String = when {
+        percent <= 0 -> "audio-volume-muted"
+        percent < 34 -> "audio-volume-low"
+        percent < 67 -> "audio-volume-medium"
+        else -> "audio-volume-high"
+    }
+
+    private fun bar(percent: Int): String {
+        val filled = (percent / 10).coerceIn(0, 10)
+        return "█".repeat(filled) + "░".repeat(10 - filled)
     }
 }
