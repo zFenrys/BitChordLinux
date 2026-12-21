@@ -71,6 +71,7 @@ internal class DesktopLinuxPulseSink private constructor(
 
     fun close() = api.pa_simple_free(stream)
 
+    @Suppress("FunctionNaming") // JNA names must match the C symbols
     internal interface PulseSimple : Library {
         fun pa_simple_new(
             server: String?,

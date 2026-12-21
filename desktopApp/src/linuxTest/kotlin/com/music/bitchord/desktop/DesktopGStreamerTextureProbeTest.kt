@@ -46,6 +46,7 @@ import org.junit.Assume.assumeTrue
 @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
 class DesktopGStreamerTextureProbeTest {
     private val rgba8 = 0x8058
+    @Suppress("FunctionNaming") // JNA names must match the C symbols
     interface Bridge : Library {
         fun probe_gl_loader(): Pointer
         fun probe_open(clip: String): Pointer?
