@@ -18,6 +18,8 @@ class DesktopShortcutsTest {
             DesktopShortcut.SEEK_FORWARD to DesktopShortcutKey(KeyEvent.VK_RIGHT, shift = true),
             DesktopShortcut.VOLUME_UP to DesktopShortcutKey(KeyEvent.VK_UP, alt = true),
             DesktopShortcut.VOLUME_DOWN to DesktopShortcutKey(KeyEvent.VK_DOWN, alt = true),
+            DesktopShortcut.VOLUME_UP_PAGE to DesktopShortcutKey(KeyEvent.VK_PAGE_UP, ctrl = true, alt = true),
+            DesktopShortcut.VOLUME_DOWN_PAGE to DesktopShortcutKey(KeyEvent.VK_PAGE_DOWN, ctrl = true, alt = true),
             DesktopShortcut.SHUFFLE to DesktopShortcutKey(KeyEvent.VK_S, alt = true),
             DesktopShortcut.REPEAT to DesktopShortcutKey(KeyEvent.VK_R, alt = true),
             DesktopShortcut.HOME to DesktopShortcutKey(KeyEvent.VK_H, alt = true, shift = true),
