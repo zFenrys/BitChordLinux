@@ -3756,10 +3756,7 @@ internal fun BitChordDesktopApp(
         if (previousWasVideo && !nowVideo) DesktopMemoryOptimizer.onVideoEnded()
         previousWasVideo = nowVideo
     }
-    // Warm the opposite Song/Video version shortly after a track starts, so
-    // the switch click only pays stream preparation, not the lookup. The
-    // result lands in YtMusicRepository's version caches; a miss stays
-    // retryable and nothing here touches playback.
+    // Look up the picture shortly after a track starts, so the switch is immediate.
     LaunchedEffect(selectedSong?.videoId, selectedSong?.isVideo, videoBetaEnabled, activeAccountId) {
         val song = selectedSong ?: return@LaunchedEffect
         if (!videoBetaEnabled || song.localUri != null || song.localPath != null ||
@@ -3769,14 +3766,10 @@ internal fun BitChordDesktopApp(
         // warming a video counterpart there only spends network and can
         // cache a pairing the mode would refuse anyway.
         if (!song.isVideo && DesktopContentPreferences.preferMusicOnly) return@LaunchedEffect
-        val cached = if (song.isVideo) YtMusicRepository.cachedAudioVersion(song.videoId)
-            else YtMusicRepository.cachedVideoVersion(song.videoId)
-        if (cached != null) return@LaunchedEffect
         delay(300L)
         withContext(Dispatchers.IO) {
             runCatching {
-                if (song.isVideo) YtMusicRepository.resolveAudio(song)
-                else YtMusicRepository.resolveVideo(song)
+                DesktopPictureLinks.find(song)
             }
         }
     }
@@ -3797,8 +3790,7 @@ internal fun BitChordDesktopApp(
             val lookup = withTimeoutOrNull(15_000L) {
                 withContext(Dispatchers.IO) {
                     listOf(
-                        if (original.isVideo) YtMusicRepository.resolveAudio(original)
-                        else YtMusicRepository.resolveVideo(original),
+                        DesktopPictureLinks.toggled(original),
                     )
                 }
             }
@@ -3851,7 +3843,7 @@ internal fun BitChordDesktopApp(
                 manualVideoKeys = if (replacement.isVideo) {
                     manualVideoKeys + entryKey
                 } else {
-                    manualVideoKeys - entryKey - original.videoId
+                    emptySet() // Music only now applies to every track.
                 }
             }
             // A manual Song/Video switch is a statement about what should
@@ -3959,34 +3951,20 @@ internal fun BitChordDesktopApp(
 
     // Convert playlist/queue video renditions to catalogue audio when the listener asks for music only,
     // while respecting manual video switches and videos played directly from Search.
-    LaunchedEffect(DesktopContentPreferences.preferMusicOnly, selectedSong?.videoId, selectedSong?.isVideo, activeAccountId, videoBetaEnabled, manualVideoKeys, phoneRemote.active) {
+    LaunchedEffect(DesktopContentPreferences.preferMusicOnly, selectedSong?.videoId, selectedSong?.isVideo, videoBetaEnabled, phoneRemote.active) {
         val current = selectedSong ?: return@LaunchedEffect
-        if (videoBetaEnabled &&
-            !phoneRemote.active &&
-            !DesktopListenTogether.state.value.inParty &&
-            shouldAutoPreferMusicAudio(current, DesktopContentPreferences.preferMusicOnly, manualVideoKeys)
-        ) {
+        if (!videoBetaEnabled || phoneRemote.active || DesktopListenTogether.state.value.inParty ||
+            current.localUri != null || current.localPath != null
+        ) return@LaunchedEffect
+        val wantsVideo = !DesktopContentPreferences.preferMusicOnly
+        if (current.isVideo == wantsVideo) return@LaunchedEffect
+        delay(1_500L) // Let the track load before changing how it is shown.
+        if (wantsVideo &&
+            withContext(Dispatchers.IO) { runCatching { DesktopPictureLinks.find(current) }.getOrNull() } == null
+        ) return@LaunchedEffect
+        if (liveQueue.current?.videoId == current.videoId && liveQueue.current?.isVideo != wantsVideo) {
             switchMediaVersion(manual = false)
         }
-    }
-    // Look up the following queue row ahead of the actual crossfade/AutoMix handoff.
-    LaunchedEffect(DesktopContentPreferences.preferMusicOnly, liveQueue.songs, liveQueue.index, activeAccountId, manualVideoKeys) {
-        if (!DesktopContentPreferences.preferMusicOnly || DesktopListenTogether.state.value.inParty) return@LaunchedEffect
-        val nextIndex = liveQueue.index + 1
-        val next = liveQueue.songs.getOrNull(nextIndex)?.takeIf {
-            shouldAutoPreferMusicAudio(it, DesktopContentPreferences.preferMusicOnly, manualVideoKeys)
-        } ?: return@LaunchedEffect
-        val expectedAccount = activeAccountId
-        val converted = withContext(Dispatchers.IO) { runCatching { YtMusicRepository.resolveAudio(next) }.getOrNull() }
-            ?.takeUnless { it.isVideo } ?: return@LaunchedEffect
-        if (!DesktopContentPreferences.preferMusicOnly || expectedAccount != activeAccountId ||
-            liveQueue.songs.getOrNull(nextIndex) !== next || liveQueue.index >= nextIndex) return@LaunchedEffect
-        liveQueue = liveQueue.copy(songs = liveQueue.songs.toMutableList().also { rows ->
-            rows[nextIndex] = converted.copy(queueEntryId = next.queueEntryId, queueTier = next.queueTier,
-                radioName = next.radioName, playbackSource = next.playbackSource,
-                playbackSourceType = next.playbackSourceType, playbackSourceId = next.playbackSourceId)
-        })
-        saveQueue()
     }
 
     /** The song menu's verbs for [song], as the player sheet offers them. */

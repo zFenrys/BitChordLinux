@@ -403,6 +403,33 @@ object YtMusicRepository {
      * the exact relationship behind the official Song/Video toggle and does
      * not depend on upload packaging resembling the catalogue title.
      */
+    /** The video YouTube pairs with [song], never a search result. */
+    suspend fun videoCounterpartId(song: Song): String? =
+        watchCounterpart(song, preferAudio = false)?.videoId?.takeIf { it != song.videoId }
+
+    /**
+     * For tracks YouTube pairs with nothing: a search hit that calls itself a
+     * music video, names the track and is credited to its artist. Anything
+     * less is no video.
+     */
+    suspend fun officialVideoSearchId(song: Song): String? {
+        val artist = song.artist.split(",", "&", "、").first().trim()
+        val names = song.title.split(" - ").map { it.substringBefore(" (").trim() }.filter { it.length > 1 }
+        if (artist.isEmpty() || names.isEmpty()) return null
+        val marker = Regex("""music\s*(video|clip)|official\s*video|(?<![a-z])m/?v(?![a-z])""", RegexOption.IGNORE_CASE)
+        val wrong = Regex("""cover|karaoke|reaction|lyric|fan\s*made""", RegexOption.IGNORE_CASE)
+        return search("$artist ${names.last()} music video", SearchFilter.VIDEOS)
+            .getOrNull()
+            ?.filterIsInstance<SearchResult.Track>()
+            ?.map { it.song }
+            ?.firstOrNull { hit ->
+                marker.containsMatchIn(hit.title) && !wrong.containsMatchIn(hit.title) &&
+                    names.any { hit.title.contains(it, ignoreCase = true) } &&
+                    (hit.artist.contains(artist, ignoreCase = true) || hit.title.contains(artist, ignoreCase = true))
+            }
+            ?.videoId
+    }
+
     private suspend fun watchCounterpart(song: Song, preferAudio: Boolean): Song? =
         try {
             val response = Innertube.next(song.videoId)

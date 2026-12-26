@@ -244,7 +244,7 @@ internal class DesktopVideoSession(
                         height ?: FULL_MAX_HEIGHT
                     }
                     val stream = try {
-                        withTimeout(resolveTimeoutMs) { resolve(id, targetHeight) }
+                        withTimeout(resolveTimeoutMs) { resolve(DesktopPictureLinks.pictureId(id), targetHeight) }
                     } catch (timeout: TimeoutCancellationException) {
                         if (!currentCoroutineContext().isActive) throw timeout
                         throw VideoResolveTimeoutException(
