@@ -111,7 +111,7 @@ internal object DesktopTrayMenu {
     private fun entries(): List<Entry> = synchronized(lock) {
         buildList {
             nowPlaying?.let { playing ->
-                add(Entry(ID_NOW_PLAYING, label = playing, enabled = false))
+                add(Entry(ID_NOW_PLAYING, label = playing.ellipsize(42), enabled = false))
                 add(Entry(ID_SEPARATOR_TOP, separator = true))
             }
             add(
@@ -309,3 +309,7 @@ internal object DesktopTrayMenu {
     /** The root's id, for the host's benefit when the layout changes. */
     const val ROOT = ROOT_ID
 }
+
+/** Tray menus size to their longest label; keep the header from stretching it. */
+private fun String.ellipsize(max: Int): String =
+    if (length <= max) this else take(max - 1).trimEnd() + "…"

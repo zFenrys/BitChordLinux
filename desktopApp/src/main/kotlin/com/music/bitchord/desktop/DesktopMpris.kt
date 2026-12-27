@@ -290,7 +290,7 @@ internal class DesktopMprisController(
             "CanQuit" to variant(false),
             "CanRaise" to variant(true),
             "HasTrackList" to variant(false),
-            "Identity" to variant("BitChord"),
+            "Identity" to variant("@bitchord"),
             "DesktopEntry" to variant("bitchord"),
             "SupportedUriSchemes" to variant(listOf("file", "http", "https"), "as"),
             "SupportedMimeTypes" to variant(

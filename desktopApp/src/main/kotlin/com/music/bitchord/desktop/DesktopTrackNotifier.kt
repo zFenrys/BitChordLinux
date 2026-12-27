@@ -115,7 +115,7 @@ internal object DesktopTrackNotifier {
                 val now = System.nanoTime()
                 val replaces = if (lastSentAt?.let { now - it < 6_000_000_000L } == true) lastId else UInt32(0)
                 lastId = remote.Notify(
-                    "BitChord", replaces, "", summary, body, emptyList(),
+                    "@bitchord", replaces, "", summary, body, emptyList(),
                     buildMap<String, Variant<*>> {
                         put("desktop-entry", Variant("bitchord"))
                         if (coverPath != null) put("image-path", Variant("file://" + coverPath))

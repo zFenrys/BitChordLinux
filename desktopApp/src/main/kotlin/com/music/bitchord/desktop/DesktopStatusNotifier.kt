@@ -261,7 +261,7 @@ internal class DesktopStatusNotifierController(
     }
 
     private fun tooltipTitle(): String = synchronized(lock) {
-        val title = nowPlaying ?: "BitChord"
+        val title = nowPlaying ?: "@bitchord"
         volumePercent?.let { "$title · Volume $it%" } ?: title
     }
 
@@ -270,14 +270,14 @@ internal class DesktopStatusNotifierController(
         return mapOf(
             "Category" to Variant("ApplicationStatus"),
             "Id" to Variant("bitchord"),
-            "Title" to Variant("BitChord"),
+            "Title" to Variant("@bitchord"),
             "Status" to Variant("Active"),
             // The status icon itself when it has been loaded, and a themed name as the fallback for
             // a host that ignores pixmaps.
             "IconName" to Variant(if (pixmaps.isEmpty()) "multimedia-player" else ""),
             "IconPixmap" to Variant(pixmaps, "a(iiay)"),
             "ToolTip" to Variant(
-                ToolTip("", pixmaps, "BitChord", tooltipTitle()),
+                ToolTip("", pixmaps, "@bitchord", tooltipTitle()),
             ),
             // Where the host reads the menu from.
             "Menu" to Variant(DBusPath(DesktopTrayMenu.OBJECT_PATH), "o"),
