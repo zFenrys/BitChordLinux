@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -44,10 +45,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import java.awt.AlphaComposite
+import java.awt.BorderLayout
+import java.awt.Component
+import java.awt.Container
 import java.awt.Frame
+import java.awt.Graphics
+import java.awt.Graphics2D
 import java.awt.Window
 import java.io.File
+import javax.swing.JComponent
+import javax.swing.JPanel
 import kotlin.math.roundToInt
+import org.jetbrains.skiko.SkiaLayer
 
 internal object DesktopWindowsCaptionMetrics {
     val BUTTON_WIDTH: Dp = 46.dp
@@ -60,8 +70,9 @@ internal object DesktopWindowsCaptionMetrics {
         isWindows: Boolean,
         isFullscreen: Boolean,
         isNativeCaptionAttached: Boolean = true,
+        useSystemTitleBar: Boolean = false,
     ): Boolean =
-        isWindows && !isFullscreen && isNativeCaptionAttached
+        isWindows && !isFullscreen && isNativeCaptionAttached && !useSystemTitleBar
 
     fun integratedTitleBarHeight(uiScalePercent: Int = 100): Dp =
         INTEGRATED_TITLE_BAR_HEIGHT * (100f / uiScalePercent.coerceAtLeast(1))
@@ -71,8 +82,9 @@ internal object DesktopWindowsCaptionMetrics {
         isFullscreen: Boolean,
         uiScalePercent: Int = 100,
         isNativeCaptionAttached: Boolean = true,
+        useSystemTitleBar: Boolean = false,
     ): Dp =
-        if (isIntegratedTitleBarActive(isWindows, isFullscreen, isNativeCaptionAttached)) {
+        if (isIntegratedTitleBarActive(isWindows, isFullscreen, isNativeCaptionAttached, useSystemTitleBar)) {
             TOTAL_WIDTH * (100f / uiScalePercent.coerceAtLeast(1))
         } else {
             0.dp
@@ -107,32 +119,142 @@ internal fun Modifier.registerTitleBarInteractive(key: String): Modifier {
         onDispose { registry.interactiveRects.remove(key) }
     }
     return this.onGloballyPositioned { coords ->
-        registry.interactiveRects[key] = coords.boundsInWindow()
+        val bounds = coords.boundsInWindow()
+        if (registry.interactiveRects[key] != bounds) {
+            registry.interactiveRects[key] = bounds
+        }
+    }
+}
+
+/**
+ * Prepares a decorated Windows 11 [ComposeWindow] for per-pixel transparency on its DirectComposition
+ * Skia canvas so genuine DWM Mica can show through the sidebar while the rest of the client area
+ * remains opaque.
+ */
+internal object DesktopWindowsMicaHost {
+    private class TransparentContentPane : JPanel() {
+        init {
+            isOpaque = false
+        }
+
+        override fun paint(g: Graphics) {
+            if (background.alpha != 255) {
+                val copy = g.create()
+                try {
+                    if (copy is Graphics2D) {
+                        copy.color = background
+                        copy.composite = AlphaComposite.getInstance(AlphaComposite.SRC)
+                        copy.fillRect(0, 0, width, height)
+                    }
+                } finally {
+                    copy.dispose()
+                }
+            }
+            super.paint(g)
+        }
+    }
+
+    private fun findSkiaLayer(container: Container): SkiaLayer? {
+        for (component in container.components) {
+            if (component is SkiaLayer) return component
+            if (component is Container) {
+                findSkiaLayer(component)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    fun prepareBeforeShow(window: ComposeWindow): Boolean {
+        if (!DesktopPlatform.isWindows || !DesktopSidebarMica.isSupported) return false
+        return runCatching {
+            val skiaLayer = findSkiaLayer(window) ?: return false
+            skiaLayer.transparency = true
+            skiaLayer.background = java.awt.Color(0, 0, 0, 0)
+
+            val oldContentPane = window.contentPane
+            val newContentPane = TransparentContentPane().apply {
+                name = "${window.name}.contentPane"
+                layout = object : BorderLayout() {
+                    override fun addLayoutComponent(comp: Component, constraints: Any?) {
+                        super.addLayoutComponent(comp, constraints ?: CENTER)
+                    }
+                }
+                background = java.awt.Color(0, 0, 0, 0)
+            }
+            oldContentPane.components.toList().forEach { child ->
+                if (child is JComponent) {
+                    child.isOpaque = false
+                    child.background = java.awt.Color(0, 0, 0, 0)
+                }
+                newContentPane.add(child)
+            }
+            window.rootPane?.isOpaque = false
+            window.layeredPane?.isOpaque = false
+            window.contentPane = newContentPane
+            window.background = java.awt.Color.BLACK
+            true
+        }.onFailure {
+            DesktopTrackLog.log("Windows Mica surface prep failed: ${it.message}")
+        }.getOrDefault(false)
+    }
+
+    fun isPrepared(window: ComposeWindow): Boolean = window.contentPane is TransparentContentPane
+
+    fun syncSurfaceBackground(window: ComposeWindow, micaActive: Boolean, isDarkTheme: Boolean) {
+        val opaque = if (!isDarkTheme) java.awt.Color(0xF7F7F9) else java.awt.Color.BLACK
+        val prepared = isPrepared(window)
+        if (prepared && micaActive) {
+            val clear = java.awt.Color(0, 0, 0, 0)
+            window.background = java.awt.Color.BLACK
+            window.contentPane.background = clear
+            findSkiaLayer(window)?.background = clear
+        } else {
+            window.background = opaque
+            window.contentPane.background = opaque
+            if (prepared) {
+                findSkiaLayer(window)?.background = opaque
+            }
+        }
     }
 }
 
 /**
  * Windows-only native caption bridge backed by `bitchord_window.dll` (`native_caption.cpp`).
  * Subclasses the decorated HWND with `WM_NCCALCSIZE` and `WM_NCHITTEST` so the Compose client
- * extends into the title bar while preserving native resize borders, Aero Snap, and Snap Layouts.
+ * extends into the title bar while preserving native resize borders, Aero Snap, Snap Layouts,
+ * and Windows 11 DWM Mica.
  */
 internal object DesktopWindowsNativeCaption {
-    private val available: Boolean by lazy {
-        DesktopPlatform.isWindows &&
-            runCatching { DesktopAnalysisRuntime.loadNative(LIBRARY) }
-                .onFailure { DesktopTrackLog.log("native Windows caption unavailable: ${it.message}") }
-                .isSuccess
+    @Volatile
+    private var loggedLoadFailure = false
+
+    private fun ensureLoaded(): Boolean {
+        if (!DesktopPlatform.isWindows) return false
+        return runCatching { DesktopAnalysisRuntime.loadNative(LIBRARY) }
+            .onFailure {
+                if (!loggedLoadFailure) {
+                    loggedLoadFailure = true
+                    DesktopTrackLog.log("native Windows caption unavailable: ${it.message}")
+                }
+            }
+            .isSuccess
     }
 
+    /** Preloads `bitchord_window.dll` off the UI thread so window attachment never stalls the EDT. */
+    fun preload(): Boolean = ensureLoaded()
+
     private var attachedWindow: Window? = null
+    private var micaWindow: Window? = null
     private var hwndPtr: Long = 0L
     var attachedRevision by mutableStateOf(0)
         private set
     val isAttached: Boolean
         get() = hwndPtr != 0L
+    var realMicaActive by mutableStateOf(false)
+        private set
 
     fun attach(window: Window, titleBarHeightPx: Int): Boolean {
-        if (!available || window !is Frame || window.isUndecorated || !window.isDisplayable) return false
+        if (!ensureLoaded() || window !is Frame || window.isUndecorated || !window.isDisplayable) return false
         val pointer = runCatching { Native.getWindowPointer(window) }.getOrNull()
             ?.let { Pointer.nativeValue(it) }
             ?.takeIf { it != 0L } ?: return false
@@ -150,26 +272,54 @@ internal object DesktopWindowsNativeCaption {
             runCatching { nativeDetach(hwndPtr) }
             attachedWindow = null
             hwndPtr = 0L
+            attachedRevision++
+        }
+    }
+
+    fun setMicaBackdrop(window: Window, enabled: Boolean, darkMode: Boolean): Boolean {
+        if (!ensureLoaded() || window !is Frame || !window.isDisplayable) {
+            if (!enabled) {
+                realMicaActive = false
+                if (micaWindow === window) micaWindow = null
+            }
+            return false
+        }
+        val pointer = runCatching { Native.getWindowPointer(window) }.getOrNull()
+            ?.let { Pointer.nativeValue(it) }
+            ?.takeIf { it != 0L } ?: return false
+        val ok = runCatching { nativeSetMicaBackdrop(pointer, enabled, darkMode) }
+            .onFailure { DesktopTrackLog.log("Windows Mica backdrop update failed: ${it.message}") }
+            .getOrDefault(false)
+        realMicaActive = enabled && ok
+        micaWindow = if (realMicaActive) window else null
+        return ok
+    }
+
+    fun detachAll(window: Window) {
+        detach(window)
+        if (micaWindow === window) {
+            realMicaActive = false
+            micaWindow = null
         }
     }
 
     fun setTitleBarHeight(titleBarHeightPx: Int) {
         val ptr = hwndPtr
-        if (available && ptr != 0L) {
+        if (ptr != 0L && ensureLoaded()) {
             runCatching { nativeSetTitleBarHeight(ptr, titleBarHeightPx.coerceAtLeast(0)) }
         }
     }
 
     fun setFullscreen(enabled: Boolean) {
         val ptr = hwndPtr
-        if (available && ptr != 0L) {
+        if (ptr != 0L && ensureLoaded()) {
             runCatching { nativeSetFullscreen(ptr, enabled) }
         }
     }
 
     fun setOverlayBlocked(blocked: Boolean) {
         val ptr = hwndPtr
-        if (available && ptr != 0L) {
+        if (ptr != 0L && ensureLoaded()) {
             runCatching { nativeSetOverlayBlocked(ptr, blocked) }
         }
     }
@@ -181,7 +331,7 @@ internal object DesktopWindowsNativeCaption {
         interactiveRects: Collection<Rect>,
     ) {
         val ptr = hwndPtr
-        if (!available || ptr == 0L) return
+        if (ptr == 0L || !ensureLoaded()) return
         val flatInteractive = IntArray(interactiveRects.size * 4)
         var idx = 0
         for (rect in interactiveRects) {
@@ -210,6 +360,7 @@ internal object DesktopWindowsNativeCaption {
 
     @JvmStatic private external fun nativeAttach(hwndPtr: Long, titleBarHeightPx: Int): Boolean
     @JvmStatic private external fun nativeDetach(hwndPtr: Long)
+    @JvmStatic private external fun nativeSetMicaBackdrop(hwndPtr: Long, enabled: Boolean, darkMode: Boolean): Boolean
     @JvmStatic private external fun nativeSetTitleBarHeight(hwndPtr: Long, titleBarHeightPx: Int)
     @JvmStatic private external fun nativeSetFullscreen(hwndPtr: Long, fullscreen: Boolean)
     @JvmStatic private external fun nativeSetOverlayBlocked(hwndPtr: Long, blocked: Boolean)
@@ -271,6 +422,11 @@ private object WindowsCaptionIconFont {
     }
 }
 
+/** Preloads the Windows caption glyph font off the UI thread during startup. */
+internal fun preloadCaptionIconFont() {
+    WindowsCaptionIconFont.family
+}
+
 /** Default Windows 10/11 caption buttons (Minimize, Maximize/Restore, Close). */
 @Composable
 internal fun DesktopWindowsCaptionButtons(
@@ -322,7 +478,7 @@ internal fun DesktopWindowsCaptionButtons(
                 defaultIconColor = defaultIconTint,
                 hoverColor = foreground.copy(alpha = 0.09f),
                 pressedColor = foreground.copy(alpha = 0.13f),
-                onPositioned = { registry?.minRect = it },
+                onPositioned = { if (registry != null && registry.minRect != it) registry.minRect = it },
                 onClick = onMinimize,
             ) { iconColor ->
                 if (captionFontFamily != null) {
@@ -347,7 +503,7 @@ internal fun DesktopWindowsCaptionButtons(
                 defaultIconColor = defaultIconTint,
                 hoverColor = foreground.copy(alpha = 0.09f),
                 pressedColor = foreground.copy(alpha = 0.13f),
-                onPositioned = { registry?.maxRect = it },
+                onPositioned = { if (registry != null && registry.maxRect != it) registry.maxRect = it },
                 onClick = onToggleMaximize,
             ) { iconColor ->
                 if (captionFontFamily != null) {
@@ -401,7 +557,7 @@ internal fun DesktopWindowsCaptionButtons(
                 hoverColor = Color(0xFFC42B1C),
                 pressedColor = Color(0xFFB22719),
                 hoverIconColor = Color.White,
-                onPositioned = { registry?.closeRect = it },
+                onPositioned = { if (registry != null && registry.closeRect != it) registry.closeRect = it },
                 onClick = onClose,
             ) { iconColor ->
                 if (captionFontFamily != null) {

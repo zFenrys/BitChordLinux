@@ -37,6 +37,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -54,6 +55,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import androidx.compose.foundation.layout.Spacer
@@ -843,7 +845,8 @@ fun NowPlayingScreen(
     // Fork: lyrics stay available while the music video sits in a window; only the fullscreen video hides them.
     val videoFullscreenFlag = PlayerPlatform.host.musicVideoFullscreen?.collectAsStateWithLifecycle()?.value
     val desktopVideoFullscreenNow = desktopVideo && videoFullscreenFlag != false
-    val syncedLyricsEnabled = syncedLyricsSetting && !desktopVideoFullscreenNow
+    val syncedLyricsEnabled = syncedLyricsSetting && !desktopVideoFullscreenNow && !classicDesktopVideo
+    val hideLyricsPreview by PlayerSettings.hideLyricsPreview.collectAsStateWithLifecycle()
     val lyricsOffsetMs by PlayerSettings.lyricsOffsetMs.collectAsStateWithLifecycle()
     // A lambda, not a value: read by the lyric strip and panel in scopes of
     // their own, so a tick recomposes them and not the player around them.
@@ -1007,6 +1010,9 @@ fun NowPlayingScreen(
     var lyricsControlsOpen by remember {
         mutableStateOf(!classicDesktopVideo && restoredPlayerScreen == LastPlayerScreen.LYRICS)
     }
+    val karaokeFeature by PlayerSettings.karaokeFeature.collectAsStateWithLifecycle()
+    // Each tap or slide on Karaoke's controls, which restarts the wait before they hide.
+    var lyricsControlsTouches by remember { mutableIntStateOf(0) }
     var queueControlsOpen by remember { mutableStateOf(true) }
     // Shared with Spotify's title placement below. The deck and credits must
     // read one clock: the weighted region changes size as this value moves, so
@@ -1242,8 +1248,16 @@ fun NowPlayingScreen(
     // Never while a finger is on the scrubber or the volume bar: those are the
     // two controls that are *being used* while nothing else on screen moves,
     // and timing out underneath them would take the thing away mid-gesture.
-    LaunchedEffect(lyricsOpen, lyricsControlsOpen, scrub.scrubbing, volume.dragging) {
-        if (lyricsOpen && lyricsControlsOpen && !scrub.scrubbing && !volume.dragging) {
+    // Nor while Karaoke's mic is spinning: the wait starts once it is ready, so
+    // the stem sliders are there to be reached when it is. Touching those
+    // restarts it, as scrolling up does.
+    val karaokeOn by PlayerSettings.karaokeEnabled.collectAsStateWithLifecycle()
+    val karaokeStatus by PlayerSettings.karaokeStatus.collectAsStateWithLifecycle()
+    val karaokePreparing = karaokeOn && karaokeStatus == KaraokeStatus.Preparing
+    LaunchedEffect(
+        lyricsOpen, lyricsControlsOpen, scrub.scrubbing, volume.dragging, karaokePreparing, lyricsControlsTouches,
+    ) {
+        if (lyricsOpen && lyricsControlsOpen && !scrub.scrubbing && !volume.dragging && !karaokePreparing) {
             delay(LYRICS_CONTROLS_IDLE_MS)
             lyricsControlsOpen = false
         }
@@ -1338,8 +1352,7 @@ fun NowPlayingScreen(
     // answering to that preference exactly as before.
     // A music video sits in the card's place at its own 16:9, never full bleed.
     val heroMode = !videoMode && (
-        spotifyCanvasOnPhone ||
-            (fullBleedArt && playerFillsWindow(windowWidth))
+        spotifyCanvasOnPhone || fullBleedArt
         )
 
     // Whether there's a still image to blow out — a placeholder tile is a card
@@ -1901,20 +1914,10 @@ fun NowPlayingScreen(
                     )
                 },
                 romanizationToggle = {
-                    RomanizationToggleButton(
-                        state = lyricsTranslation.romanizationState,
-                        showingRomanization = lyricsTranslation.showingRomanization,
-                        enabled = !lyrics.isNullOrEmpty(),
-                        onClick = lyricsTranslation.toggleRomanization,
-                    )
+                    LyricsToggles(lyricsTranslation, lyrics, karaokeFeature, left = true)
                 },
                 translationToggle = {
-                    TranslationToggleButton(
-                        state = lyricsTranslation.translationState,
-                        showingTranslation = lyricsTranslation.showingTranslation,
-                        enabled = !lyrics.isNullOrEmpty(),
-                        onClick = lyricsTranslation.toggleTranslation,
-                    )
+                    LyricsToggles(lyricsTranslation, lyrics, karaokeFeature, left = false)
                 },
             ) { panelModifier ->
                 LyricsTranslationMotion(
@@ -2268,7 +2271,7 @@ fun NowPlayingScreen(
                         )
                     }
                 }
-                val landscapeLyricStrip: (@Composable () -> Unit)? = if (syncedLyricsEnabled) {
+                val landscapeLyricStrip: (@Composable () -> Unit)? = if (syncedLyricsEnabled && !hideLyricsPreview) {
                     {
                         Box(
                             modifier = Modifier.fillMaxWidth().height(lyricSlotHeight),
@@ -2301,6 +2304,7 @@ fun NowPlayingScreen(
                         onClear = onClearQueue,
                         isPlaying = isPlaying.takeIf { LocalDesktopCompactHeadings.current },
                         onDragActiveChange = onQueueDragActiveChange,
+                        showFourButtonControls = selectedPlayerLayout == PlayerLayout.CLASSIC,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -2402,6 +2406,8 @@ fun NowPlayingScreen(
                             },
                             volume = landscapeVolume,
                             volumeLevel = { volume.level.value },
+                            onVolumeChange = if (hideVolumeBar) null else onVolumeChange,
+                            onVolumeChangeFinished = onVolumeChangeFinished,
                             lyricsPane = landscapeLyricsPane,
                             queuePane = landscapeQueuePane,
                         )
@@ -2452,6 +2458,8 @@ fun NowPlayingScreen(
                             },
                             volume = landscapeVolume,
                             volumeLevel = { volume.level.value },
+                            onVolumeChange = if (hideVolumeBar) null else onVolumeChange,
+                            onVolumeChangeFinished = onVolumeChangeFinished,
                             lyricsPane = landscapeLyricsPane,
                             queuePane = landscapeQueuePane,
                         )
@@ -3988,11 +3996,11 @@ fun NowPlayingScreen(
                                         .align(Alignment.BottomStart)
                                         .graphicsLayer { alpha = translateFade },
                                 ) {
-                                    RomanizationToggleButton(
-                                        state = lyricsTranslation.romanizationState,
-                                        showingRomanization = lyricsTranslation.showingRomanization,
-                                        enabled = translateShown && !lyrics.isNullOrEmpty(),
-                                        onClick = lyricsTranslation.toggleRomanization,
+                                    // Not tappable on the way out: a disc at 20%
+                                    // opacity is on its way to gone, not a target.
+                                    LyricsToggles(
+                                        lyricsTranslation, lyrics, karaokeFeature, left = true,
+                                        enabled = translateShown,
                                     )
                                 }
                                 Box(
@@ -4000,13 +4008,9 @@ fun NowPlayingScreen(
                                         .align(Alignment.BottomEnd)
                                         .graphicsLayer { alpha = translateFade },
                                 ) {
-                                    TranslationToggleButton(
-                                        state = lyricsTranslation.translationState,
-                                        showingTranslation = lyricsTranslation.showingTranslation,
-                                        // Not tappable on the way out: a disc at 20%
-                                        // opacity is on its way to gone, not a target.
-                                        enabled = translateShown && !lyrics.isNullOrEmpty(),
-                                        onClick = lyricsTranslation.toggleTranslation,
+                                    LyricsToggles(
+                                        lyricsTranslation, lyrics, karaokeFeature, left = false,
+                                        enabled = translateShown, onKaraokeTouch = { lyricsControlsTouches++ },
                                     )
                                 }
                             }
@@ -4131,14 +4135,24 @@ fun NowPlayingScreen(
                     //
                     // Switched off in Settings it goes entirely, rather than sitting
                     // there saying no lyrics were found: none were looked for. It is
-                    // accompanied by a dedicated lyrics button in the bottom row. Its
-                    // one-line slot remains, invisibly, so opening lyrics cannot grow
-                    // the half-player merely to make room for the source label.
+                    // accompanied by a dedicated lyrics button in the bottom row. The
+                    // settings switch counts synced lyrics being off as hidden too,
+                    // so the slot collapses in either case and the scrubber sits where
+                    // the line was; opening the lyrics panel grows the deck back to
+                    // make room for the source label.
+                    val lyricsPreviewHidden = hideLyricsPreview || !syncedLyricsEnabled
+                    val lyricSlot by animateDpAsState(
+                        targetValue = if (lyricsPreviewHidden && !lyricsOpen) 0.dp else lyricSlotHeight,
+                        label = "lyricSlot",
+                    )
                     Box(
-                        modifier = Modifier.fillMaxWidth().height(lyricSlotHeight),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(lyricSlot)
+                            .then(if (lyricSlot < lyricSlotHeight) Modifier.clipToBounds() else Modifier),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        if (!lyricsOpen && syncedLyricsEnabled) {
+                        if (!lyricsOpen && !lyricsPreviewHidden) {
                             CurrentLyricStrip(
                                 lines = lyricsTranslation.displayedLyrics,
                                 trackKey = song.videoId,
@@ -4152,17 +4166,6 @@ fun NowPlayingScreen(
                                 // the queue behind it the same way the "Up next" glyph
                                 // closes lyrics behind the queue.
                                 onClick = openLyrics,
-                            )
-                        }
-                        if (!lyricsOpen && !syncedLyricsEnabled) {
-                            Text(
-                                text = "\u00A0",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .offset(y = 6.dp)
-                                    .padding(vertical = 4.dp),
                             )
                         }
                         if (lyricsOpen) {

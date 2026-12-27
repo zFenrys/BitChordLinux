@@ -191,4 +191,96 @@ class ConnectModelsTest {
         val validThumb = dirty.copy(thumbnailUrl = "https://i.ytimg.com/vi/abc/hqdefault.jpg").sanitized()
         assertEquals("https://i.ytimg.com/vi/abc/hqdefault.jpg", validThumb.thumbnailUrl)
     }
+
+    @Test
+    fun karaokeStateSanitizesLevelsAndStatus() {
+        val raw = ConnectKaraokeState(
+            enabled = true,
+            vocals = -0.5f,
+            drums = 1.8f,
+            bass = 0.4f,
+            other = 2.0f,
+            status = "  singing  ",
+        )
+        val clean = raw.sanitized()
+        assertTrue(clean.enabled)
+        assertEquals(0f, clean.vocals)
+        assertEquals(1f, clean.drums)
+        assertEquals(0.4f, clean.bass)
+        assertEquals(1f, clean.other)
+        assertEquals(ConnectProtocol.KARAOKE_SINGING, clean.status)
+
+        val blankStatus = raw.copy(status = "   ").sanitized()
+        assertEquals(ConnectProtocol.KARAOKE_OFF, blankStatus.status)
+    }
+
+    @Test
+    fun videoSwapAndKaraokeFramesRoundTripAndStayBackwardCompatible() {
+        val swapFrame = ConnectClientFrame.control(
+            action = ConnectProtocol.ACTION_SWAP_VERSION,
+            track = ConnectTrack(videoId = "mv-1", title = "Song MV", artist = "Artist", isVideo = true),
+            videoId = "mv-1",
+            isVideo = true,
+            positionMs = 12_345L,
+            play = true,
+        )
+        val decodedSwap = json.decodeFromString<ConnectClientFrame>(json.encodeToString(swapFrame))
+        assertEquals(ConnectProtocol.ACTION_SWAP_VERSION, decodedSwap.action)
+        assertEquals("mv-1", decodedSwap.videoId)
+        assertEquals(true, decodedSwap.isVideo)
+        assertEquals(true, decodedSwap.track?.isVideo)
+        assertEquals(12_345L, decodedSwap.positionMs)
+
+        val karaoke = ConnectKaraokeState(
+            enabled = true,
+            vocals = 0.1f,
+            drums = 0.9f,
+            bass = 0.8f,
+            other = 0.7f,
+            status = ConnectProtocol.KARAOKE_SINGING,
+            featureEnabled = false,
+        )
+        val karaokeFrame = ConnectClientFrame.control(
+            action = ConnectProtocol.ACTION_SET_KARAOKE,
+            karaoke = karaoke,
+        )
+        val decodedKaraoke = json.decodeFromString<ConnectClientFrame>(json.encodeToString(karaokeFrame))
+        assertEquals(ConnectProtocol.ACTION_SET_KARAOKE, decodedKaraoke.action)
+        assertEquals(karaoke, decodedKaraoke.karaoke)
+        assertFalse(decodedKaraoke.karaoke!!.featureEnabled)
+
+        val stateWithKaraoke = ConnectPlaybackState(seq = 4L, isPlaying = true, karaoke = karaoke)
+        val decodedState = json.decodeFromString<ConnectPlaybackState>(json.encodeToString(stateWithKaraoke))
+        assertEquals(karaoke, decodedState.karaoke)
+
+        // Legacy karaoke payloads omitting featureEnabled default to true for backwards compatibility.
+        val legacyKaraoke = json.decodeFromString<ConnectKaraokeState>("""{"enabled":false,"status":"OFF"}""")
+        assertTrue(legacyKaraoke.featureEnabled)
+
+        // Legacy payloads missing the new optional fields decode cleanly with null defaults.
+        val legacyState = json.decodeFromString<ConnectPlaybackState>("""{"seq":1,"isPlaying":true}""")
+        assertNull(legacyState.karaoke)
+        val legacyControl = json.decodeFromString<ConnectClientFrame>("""{"type":"control","action":"play"}""")
+        assertNull(legacyControl.track)
+        assertNull(legacyControl.isVideo)
+        assertNull(legacyControl.karaoke)
+        assertNull(legacyControl.autoplay)
+        assertNull(legacyControl.automix)
+
+        val automix = ConnectAutomixState(enabled = true, available = false, unavailableReason = "Bit-perfect mode")
+        val automixFrame = ConnectClientFrame.control(
+            action = ConnectProtocol.ACTION_SET_AUTOMIX,
+            automix = automix,
+        )
+        assertEquals(automix, json.decodeFromString<ConnectClientFrame>(json.encodeToString(automixFrame)).automix)
+        val autoplayFrame = ConnectClientFrame.control(
+            action = ConnectProtocol.ACTION_SET_AUTOPLAY,
+            autoplay = false,
+        )
+        assertEquals(false, json.decodeFromString<ConnectClientFrame>(json.encodeToString(autoplayFrame)).autoplay)
+        val modeState = ConnectPlaybackState(seq = 5L, autoplay = true, automix = automix)
+        val decodedModeState = json.decodeFromString<ConnectPlaybackState>(json.encodeToString(modeState))
+        assertEquals(true, decodedModeState.autoplay)
+        assertEquals(automix, decodedModeState.automix)
+    }
 }

@@ -217,6 +217,8 @@ internal fun PlayerScrubber(
     centerLabel: @Composable BoxScope.() -> Unit = {},
 ) {
     val shown = shown()
+    val showTotalDuration by PlayerSettings.showTotalDuration.collectAsStateWithLifecycle()
+    val totalDuration = durationMs.takeIf { it > 0L }
     // Held as a State and read only inside the bar's draw: the blend republishes
     // every fade tick, and collecting it by value here would recompose the
     // scrubber and its labels thirty times a second for a change only the
@@ -273,7 +275,11 @@ internal fun PlayerScrubber(
                     color = timeColor,
                 )
                 Text(
-                    text = "-" + formatTime(durationMs - (shown * durationMs).toLong()),
+                    text = if (showTotalDuration && totalDuration != null) {
+                        formatTime(totalDuration)
+                    } else {
+                        "-" + formatTime(durationMs - (shown * durationMs).toLong())
+                    },
                     style = timeStyle,
                     color = timeColor,
                 )
@@ -431,6 +437,8 @@ internal fun SleeveNerdStats(song: Song, modifier: Modifier = Modifier) {
     val inParty by remember {
         PlayerPlatform.host.party.map { it.inParty }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = PlayerPlatform.host.party.value.inParty)
+    // Karaoke holds the mix and the analysis the same way.
+    val karaokeOn by PlayerSettings.karaokeEnabled.collectAsStateWithLifecycle()
     val outputFormat by PlayerPlatform.host.outputFormat.collectAsStateWithLifecycle()
     // A plain white line reads fine over the usual dark tile, but a light
     // stretch of an animated cover — sky, snow, a pale sleeve — washes it out
@@ -479,6 +487,7 @@ internal fun SleeveNerdStats(song: Song, modifier: Modifier = Modifier) {
                     // not, so naming the video limitation there would describe
                     // a rule that is not the one in force.
                     inParty -> stringResource(Res.string.automix_stopped_in_party)
+                    karaokeOn -> stringResource(Res.string.automix_stopped_karaoke)
                     song.isVideoOrigin ->
                         stringResource(Res.string.automix_not_supported_video)
                     // The detailed line once the controller has one: each song's
@@ -617,9 +626,9 @@ internal fun CenteredTransportRow(
     compact: Boolean = false,
 ) {
     val playSize = if (compact) 44.dp else 52.dp
-    val playTouch = if (compact) 56.dp else 64.dp
+    val playTouch = if (compact) 48.dp else 54.dp
     val skipSize = if (compact) 34.dp else 40.dp
-    val skipTouch = if (compact) 42.dp else 48.dp
+    val skipTouch = if (compact) 38.dp else 44.dp
     val reduceAnimation = LocalPlayerReduceMotion.current
     val animationsActive = LocalPlayerTransportMotionActive.current
     val previousMotion = rememberPlayerSkipMotion(active = animationsActive, reduceMotion = reduceAnimation)
@@ -633,10 +642,7 @@ internal fun CenteredTransportRow(
     )
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(
-            if (compact) 14.dp else 20.dp,
-            Alignment.CenterHorizontally,
-        ),
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TransportModeGlyph(
@@ -728,9 +734,9 @@ private fun TransportModeGlyph(
     }
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(36.dp)
             .clip(CircleShape)
-            .background(if (active) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+            .background(if (active) Color.White.copy(alpha = 0.22f) else Color.Transparent)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -839,7 +845,7 @@ internal fun PlayerActionRow(
 ) {
     val badge = rememberPartyBadge()
     val mode = when {
-        queueOpen -> ActionRowMode.QUEUE
+        queueOpen && !PlayerPlatform.host.mobileTextChrome -> ActionRowMode.QUEUE
         badge.inParty -> ActionRowMode.PARTY
         else -> ActionRowMode.OUTPUT
     }
@@ -990,7 +996,7 @@ internal fun CircleGlyph(
     val hovered by interactionSource.collectIsHoveredAsState()
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(if (desktop) 36.dp else 34.dp)
             .clip(CircleShape)
             .then(if (desktop) Modifier.hoverable(interactionSource) else Modifier)
             .clickable(
@@ -1024,7 +1030,7 @@ internal fun CircleGlyph(
                 imageVector = glyph,
                 contentDescription = contentDescription,
                 tint = if (desktop) Color.White.copy(alpha = if (active || hovered) 0.98f else 0.90f) else LocalPlayerTint.current,
-                modifier = Modifier.size(if (desktop) 18.dp else 19.dp),
+                modifier = Modifier.size(19.dp),
             )
         }
     }

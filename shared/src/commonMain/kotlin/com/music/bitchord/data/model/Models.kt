@@ -111,6 +111,8 @@ data class Song(
      * the track played as a 128kbps MP3.
      */
     val sourceQuality: String? = null,
+    /** Whether the source advertised a hi-res lossless stream (>48 kHz or >16-bit). */
+    val sourceHiRes: Boolean = false,
     /** Explicit-content state from the catalogue; null when that source does not say. */
     val isExplicit: Boolean? = null,
     /**
@@ -159,6 +161,7 @@ data class Song(
         localDateAddedSeconds: Long? = null,
         localDateModifiedSeconds: Long? = null,
         sourceQuality: String? = null,
+        sourceHiRes: Boolean = false,
         isExplicit: Boolean? = null,
         playbackSource: String? = null,
         playbackSourceType: PlaybackSourceType? = null,
@@ -186,6 +189,7 @@ data class Song(
         localDateAddedSeconds = localDateAddedSeconds,
         localDateModifiedSeconds = localDateModifiedSeconds,
         sourceQuality = sourceQuality,
+        sourceHiRes = sourceHiRes,
         isExplicit = isExplicit,
         playbackSource = playbackSource,
         playbackSourceType = playbackSourceType,
@@ -263,7 +267,33 @@ fun String?.durationMillis(): Long {
 }
 
 /** As [Song.artworkAt], for artwork that isn't a track's. */
-fun String?.artworkAt(px: Int): String? = this?.replace(SIZE_HINT, "w$px-h$px")
+fun String?.artworkAt(px: Int): String? {
+    if (this == null) return null
+    val sized = this.replace(SIZE_HINT, "w$px-h$px")
+    return if (isYouTubeThumbnailHost(this)) upgradeYouTubeThumbnail(sized, px) else sized
+}
+
+internal fun isYouTubeThumbnailHost(url: String): Boolean {
+    val host = url.substringAfter("://", "")
+        .ifEmpty { url.substringAfter("//", "") }
+        .substringBefore('/')
+        .substringBefore(':')
+        .substringBefore('?')
+        .lowercase()
+    return host == "i.ytimg.com" || host.endsWith(".ytimg.com") ||
+        host == "img.youtube.com" || host.endsWith(".youtube.com")
+}
+
+private val YT_THUMB_NAME_REGEX = Regex("/(default|mqdefault|hqdefault|sddefault)\\.([a-zA-Z0-9]+)")
+
+internal fun upgradeYouTubeThumbnail(url: String, px: Int): String {
+    val targetRendition = when {
+        px >= 480 -> "maxresdefault"
+        px >= 240 -> "sddefault"
+        else -> null
+    } ?: return url
+    return url.replace(YT_THUMB_NAME_REGEX, "/$targetRendition.$2")
+}
 
 private val SIZE_HINT = Regex("""w\d+-h\d+""")
 
@@ -300,6 +330,9 @@ const val NOTIFICATION_ART_PX = 544
  */
 const val PLAYER_ART_PX = 1200
 
+/** Memory-cache namespace shared by the player and same-resolution widgets. */
+const val PLAYER_ART_MEMORY_CACHE_KEY_EXTRA = "bitchord_player_art_px"
+
 enum class BrowseType { ALBUM, ARTIST, PLAYLIST, OTHER }
 
 /** A queue-level origin shown above Now Playing, in the style of Spotify. */
@@ -331,7 +364,11 @@ sealed interface SearchResult {
     data class Browse(val item: BrowseItem) : SearchResult
 }
 
-enum class SearchFilter(val label: String, val params: String?) {
+enum class SearchFilter(
+    val label: String,
+    val params: String?,
+    val requiresAuth: Boolean = false,
+) {
     /** YouTube Music's mixed search page: songs, artists, albums and playlists. */
     ALL("All", null),
     SONGS("Songs", "EgWKAQIIAWoKEAkQChAFEAMQBA=="),
@@ -339,6 +376,7 @@ enum class SearchFilter(val label: String, val params: String?) {
     ALBUMS("Albums", "EgWKAQIYAWoKEAkQChAFEAMQBA=="),
     ARTISTS("Artists", "EgWKAQIgAWoKEAkQChAFEAMQBA=="),
     PLAYLISTS("Playlists", "EgWKAQIoAWoKEAkQChAFEAMQBA=="),
+    LIBRARY("Library", "agIYBA==", requiresAuth = true);
 }
 
 /** A card in a home-feed carousel: either a track (videoId) or an album/playlist (browseId). */
@@ -478,6 +516,17 @@ private fun HomeShelf.releaseFeedKeys(): Set<String> = items.mapNotNullTo(HashSe
 data class HomeFeed(
     val shelves: List<HomeShelf>,
     val continuation: String?,
+    /** The mood chips across the top of YouTube Music's Home; only the first page has them. */
+    val chips: List<HomeChip> = emptyList(),
+)
+
+/**
+ * One of the chips across the top of YouTube Music's Home: Energize, Workout,
+ * Relax, Podcasts and the rest. [params] asks FEmusic_home for that chip's feed.
+ */
+data class HomeChip(
+    val title: String,
+    val params: String,
 )
 
 /** One server-defined group of the buttons shown on Explore. */

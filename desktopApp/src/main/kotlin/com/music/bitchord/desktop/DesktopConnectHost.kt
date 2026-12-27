@@ -1,10 +1,12 @@
 package com.music.bitchord.desktop
 
 import com.music.bitchord.data.connect.ConnectApiError
+import com.music.bitchord.data.connect.ConnectAutomixState
 import com.music.bitchord.data.connect.ConnectClientFrame
 import com.music.bitchord.data.connect.ConnectCrypto
 import com.music.bitchord.data.connect.ConnectDiscoveryPacket
 import com.music.bitchord.data.connect.ConnectHostInfo
+import com.music.bitchord.data.connect.ConnectKaraokeState
 import com.music.bitchord.data.connect.ConnectPairLink
 import com.music.bitchord.data.connect.ConnectPlaybackState
 import com.music.bitchord.data.connect.ConnectProtocol
@@ -135,9 +137,14 @@ internal interface ConnectPlaybackDelegate {
         positionMs: Long,
         play: Boolean,
         repeatMode: String?,
+        karaoke: ConnectKaraokeState? = null,
     )
     fun updateUpcoming(tracks: List<ConnectTrack>)
     fun jumpTo(videoId: String, index: Int?, positionMs: Long, play: Boolean)
+    fun swapVersion(track: ConnectTrack?, isVideo: Boolean?) {}
+    fun setKaraoke(karaoke: ConnectKaraokeState) {}
+    fun setAutoplay(enabled: Boolean) {}
+    fun setAutomix(enabled: Boolean) {}
 }
 
 /**
@@ -822,7 +829,10 @@ internal class DesktopConnectServer(
                     return
                 }
                 if (message.action == ConnectProtocol.ACTION_CLAIM_OUTPUT) {
-                    kotlinx.coroutines.withContext(Dispatchers.Swing) { PhoneConnectController.takeLocalOwnership() }
+                    kotlinx.coroutines.withContext(Dispatchers.Swing) {
+                        PhoneConnectController.takeLocalOwnership()
+                        message.karaoke?.let { delegate.setKaraoke(it.sanitized()) }
+                    }
                     return
                 }
                 if (message.action in setOf(
@@ -871,6 +881,8 @@ internal class DesktopConnectServer(
             ConnectProtocol.ACTION_SET_VOLUME -> message.volume?.let { delegate.setVolume(it.coerceIn(0f, 1f)) }
             ConnectProtocol.ACTION_SET_REPEAT -> message.repeatMode?.let { delegate.setRepeat(it) }
             ConnectProtocol.ACTION_SET_SHUFFLE -> message.shuffle?.let { delegate.setShuffle(it) }
+            ConnectProtocol.ACTION_SET_AUTOPLAY -> message.autoplay?.let { delegate.setAutoplay(it) }
+            ConnectProtocol.ACTION_SET_AUTOMIX -> message.automix?.let { delegate.setAutomix(it.enabled) }
             ConnectProtocol.ACTION_LOAD_QUEUE -> {
                 val tracks = message.tracks.orEmpty().take(ConnectProtocol.MAX_QUEUE_ITEMS).map(ConnectTrack::sanitized)
                 if (tracks.isNotEmpty()) {
@@ -881,7 +893,10 @@ internal class DesktopConnectServer(
                         positionMs = (message.positionMs ?: 0L).coerceAtLeast(0L),
                         play = message.play ?: true,
                         repeatMode = message.repeatMode,
+                        karaoke = message.karaoke?.sanitized(),
                     )
+                    message.shuffle?.let { delegate.setShuffle(it) }
+                    message.autoplay?.let { delegate.setAutoplay(it) }
                 }
             }
             ConnectProtocol.ACTION_UPDATE_UPCOMING -> {
@@ -897,6 +912,12 @@ internal class DesktopConnectServer(
                     positionMs = (message.positionMs ?: 0L).coerceAtLeast(0L),
                     play = message.play ?: true,
                 )
+            }
+            ConnectProtocol.ACTION_SWAP_VERSION -> {
+                delegate.swapVersion(message.track?.sanitized(), message.isVideo)
+            }
+            ConnectProtocol.ACTION_SET_KARAOKE -> {
+                message.karaoke?.let { delegate.setKaraoke(it.sanitized()) }
             }
         }
     }
@@ -1459,14 +1480,24 @@ internal object DesktopConnectHost {
     @Volatile private var suppressedByOfficial = false
     private var snapshotForwardJob: Job? = null
     private var pairForwardJob: Job? = null
+    private var deferredStartJob: Job? = null
     private var attachedService: DesktopPlaybackService? = null
 
     @Synchronized
     fun attach(service: DesktopPlaybackService) {
         CrossControlLog.sink = { DesktopTrackLog.log(it) }
         attachedService = service
+        deferredStartJob?.cancel()
+        deferredStartJob = null
         if (_enabled.value && !suppressedByOfficial) {
-            startInternal(service)
+            deferredStartJob = scope.launch {
+                delay(2_000L)
+                synchronized(this@DesktopConnectHost) {
+                    if (_enabled.value && !suppressedByOfficial && attachedService === service && server == null) {
+                        startInternal(service)
+                    }
+                }
+            }
         }
         PhoneConnectController.attachService(service)
     }
@@ -1474,6 +1505,8 @@ internal object DesktopConnectHost {
     @Synchronized
     fun detach(service: DesktopPlaybackService) {
         if (attachedService !== service) return
+        deferredStartJob?.cancel()
+        deferredStartJob = null
         attachedService = null
         PhoneConnectController.detachService()
         stopInternal()
@@ -1484,6 +1517,8 @@ internal object DesktopConnectHost {
         if (_enabled.value == value) return
         _enabled.value = value
         persistence.saveBoolean(KEY_ENABLED, value)
+        deferredStartJob?.cancel()
+        deferredStartJob = null
         if (value) {
             if (!suppressedByOfficial) attachedService?.let(::startInternal)
         } else {
@@ -1550,7 +1585,15 @@ internal object DesktopConnectHost {
 
     internal suspend fun awaitRunningSnapshot(timeoutMs: Long = 2_000L): DesktopConnectServer.Snapshot {
         val current = _state.value
-        if (!_enabled.value || current.running || server == null) return current
+        if (!_enabled.value || current.running) return current
+        synchronized(this) {
+            if (_enabled.value && server == null && attachedService != null) {
+                deferredStartJob?.cancel()
+                deferredStartJob = null
+                startInternal(attachedService!!)
+            }
+        }
+        if (server == null) return _state.value
         withTimeoutOrNull(timeoutMs) {
             _state.first { it.running || it.error != null || !_enabled.value || server == null }
         }
@@ -1735,6 +1778,13 @@ internal object DesktopConnectHost {
                 volume = DesktopPlayerHost.volumeLevel.value.coerceIn(0f, 1f),
                 repeatMode = service.repeatState.value,
                 shuffle = service.shuffleState.value,
+                karaoke = DesktopPlayerSettings.snapshotLocalKaraoke(),
+                autoplay = service.autoplayState.value,
+                automix = ConnectAutomixState(
+                    enabled = service.automixState.value && service.automixUnavailableReason.value == null,
+                    available = service.automixUnavailableReason.value == null,
+                    unavailableReason = service.automixUnavailableReason.value,
+                ),
             )
         }
 
@@ -1774,6 +1824,8 @@ internal object DesktopConnectHost {
         override fun previous() = service.previous()
         override fun setVolume(volume: Float) = service.volume(volume.toDouble(), fromRemote = true)
         override fun setShuffle(shuffle: Boolean) = service.shuffle(shuffle, fromRemote = true)
+        override fun setAutoplay(enabled: Boolean) = service.setAutoplay(enabled)
+        override fun setAutomix(enabled: Boolean) = service.setAutomix(enabled)
         override fun setRepeat(repeatMode: String) {
             val loopStatus = when (repeatMode.uppercase()) {
                 ConnectProtocol.REPEAT_ONE -> "Track"
@@ -1789,9 +1841,14 @@ internal object DesktopConnectHost {
             positionMs: Long,
             play: Boolean,
             repeatMode: String?,
+            karaoke: ConnectKaraokeState?,
         ) {
             PhoneConnectController.takeLocalOwnership()
             service.loadRemoteQueue(tracks, index, positionMs, play, repeatMode)
+            if (karaoke != null) {
+                DesktopPlayerSettings.applyLocalKaraoke(karaoke)
+                DesktopConnectHost.onPlaybackChanged()
+            }
         }
 
         override fun updateUpcoming(tracks: List<ConnectTrack>) = service.updateRemoteUpcoming(tracks)
@@ -1799,6 +1856,16 @@ internal object DesktopConnectHost {
         override fun jumpTo(videoId: String, index: Int?, positionMs: Long, play: Boolean) {
             PhoneConnectController.takeLocalOwnership()
             service.jumpToRemote(videoId, index, positionMs, play)
+        }
+
+        override fun swapVersion(track: ConnectTrack?, isVideo: Boolean?) {
+            PhoneConnectController.takeLocalOwnership()
+            service.swapRemoteVersion(track, isVideo)
+        }
+
+        override fun setKaraoke(karaoke: ConnectKaraokeState) {
+            DesktopPlayerSettings.applyLocalKaraoke(karaoke)
+            DesktopConnectHost.onPlaybackChanged()
         }
     }
 }

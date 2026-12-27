@@ -1,6 +1,5 @@
 package com.music.bitchord.desktop
 
-import com.music.bitchord.data.lyrics.LrcLib
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsRepository
 import com.music.bitchord.data.lyrics.LyricsSource
@@ -109,13 +108,17 @@ object DesktopLyricsClient {
         return result
     }
 
-    /** The words inside the file this track plays from, when it plays from one. */
+    /** The words inside the file this track plays from, or saved in `BitChord/lyrics`. */
     private fun embedded(song: Song): List<LyricLine>? {
+        val savedSidecar = DesktopDownloadAssets.readLyrics(song)
+        if (savedSidecar != null) {
+            return DesktopEmbeddedLyrics.linesOf(savedSidecar)?.withBackgroundVocals()
+        }
         val path = song.localPath?.let { runCatching { java.nio.file.Paths.get(it) }.getOrNull() }
             ?: song.localUri?.let { runCatching { java.nio.file.Paths.get(java.net.URI(it)) }.getOrNull() }
             ?: return null
         val raw = DesktopEmbeddedLyrics.read(path) ?: return null
         // The same last pass the network sources get, as on the phone.
-        return LrcLib.parseLrc(raw).takeIf { lines -> lines.any { it.text.isNotBlank() } }?.withBackgroundVocals()
+        return DesktopEmbeddedLyrics.linesOf(raw)?.withBackgroundVocals()
     }
 }

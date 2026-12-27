@@ -119,6 +119,20 @@ internal object DesktopSingleInstance {
         return false
     }
 
+    /**
+     * Release the lock and close the activation socket (safe to call multiple
+     * times). Revived's relaunch/exit paths call this so a fresh instance
+     * never mistakes the exiting process for a running window in the tray.
+     */
+    fun release() {
+        runCatching { server?.close() }
+        server = null
+        runCatching { lock?.release() }
+        lock = null
+        runCatching { channel?.close() }
+        channel = null
+    }
+
     /** Same 5% step as the in-app Alt+Up/Down volume shortcuts. */
     const val VOLUME_STEP = 0.05f
 }

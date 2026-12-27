@@ -1,5 +1,7 @@
 package com.music.bitchord.desktop
+import org.jetbrains.compose.resources.painterResource
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import com.music.bitchord.ui.LocalLyricAnimationAllowed
@@ -12,16 +14,22 @@ import com.music.bitchord.data.spotify.SpotifyLibrary
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.awt.ComposeWindow
+import androidx.compose.ui.awt.SwingWindow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowDecoration
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
@@ -31,8 +39,11 @@ import bitchord.desktopapp.generated.resources.logo
 import java.awt.Dimension
 import java.awt.EventQueue
 import java.awt.Frame
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.HierarchyEvent
 import java.awt.event.HierarchyListener
+import java.awt.event.WindowStateListener
 import kotlin.math.roundToInt
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
@@ -40,7 +51,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.swing.Swing
-import org.jetbrains.compose.resources.painterResource
 
 fun main(args: Array<String>) {
     // AWT otherwise reports the generic "java-lang-Thread" window class, so
@@ -93,12 +103,17 @@ fun main(args: Array<String>) {
     // The player is the phone's, from the shared UI module; this is what it reads underneath.
     PlayerPlatform.install(DesktopPlayerHost)
     com.music.bitchord.ui.AppUi.install(DesktopAppUiHost)
+    com.music.bitchord.ui.screens.SpeedDialSetting.enabled = DesktopContentPreferences.homeSpeedDialFlow
     // The data layer both apps share logs through here, and keeps translated
     // lyrics beside the rest of the desktop's cache.
     DebugLog.sink = DebugLog.Sink { level, tag, message, error ->
         DesktopTrackLog.log("$tag/$level: $message" + (error?.let { " (${it.message})" } ?: ""))
     }
     LyricsTranslation.cacheDir = DesktopMediaCache.directory.toFile()
+    // Apply any persisted global HTTP/HTTPS/SOCKS5 proxy immediately.
+    DesktopProxySettings.config.value
+    // Publish saved WebDAV credentials into Http's auth interceptor.
+    DesktopWebDavRepository.config.value
     // Spotify's account library shares the web-player token implementation used by Canvas.
     SpotifyLibrary.auth = SpotifyLibrary.Auth {
         DesktopSpotifyLibraryAuth.tokens()
@@ -110,8 +125,8 @@ fun main(args: Array<String>) {
     }
     val preferences = DesktopPersistence()
     DesktopWindowVisibility.configureTray(
-        preferences.boolean("tray_icon", true),
-        preferences.boolean("close_to_tray", true),
+        preferences.boolean("tray_icon", false),
+        preferences.boolean("close_to_tray", false),
     )
     // Unlike the main Window, this service survives tray/PiP transitions.
     val playbackService = DesktopPlaybackService(preferences)
@@ -135,6 +150,7 @@ fun main(args: Array<String>) {
     try { desktopMain(welcomeLaunch, playbackService) } finally {
         playbackService.close()
         DesktopApplicationResources.close()
+        DesktopSingleInstance.release()
     }
 }
 
@@ -159,8 +175,11 @@ private fun desktopMain(
             runCatching { DesktopPresence.install(DesktopApplicationResources.owner) }
                 .onFailure { DesktopTrackLog.log("presence initialization failed: ${it.javaClass.simpleName}") }
             DesktopPoTokenSubprocess.prewarm()
+            if (DesktopPlatform.isWindows) preloadCaptionIconFont()
+        }
+        delay(3_500L)
+        withContext(Dispatchers.IO) {
             DesktopAppleMusicCanvas.warmToken()
-            DesktopSpotifyLibraryAuth.warmTokens()
         }
     }
     // Closing puts the window away rather than ending the process, while there is a tray icon to
@@ -224,18 +243,20 @@ private fun desktopMain(
     // there is no extra BitChord window to compose here.
     // Keep the main Window IN composition when hidden to tray or PiP, just like 1.9.3,
     // unless the dispose-window experiment is enabled (see above).
-    if (!windowDisposed) Window(
-        onCloseRequest = closeWindow,
-        visible = visible,
-        title = "BitChord",
-        icon = painterResource(Res.drawable.logo),
-        state = state,
-        // The peer must be opaque and decorated from creation. Windows owns the entire
-        // non-client frame: caption, drag, resize, system menu and Snap.
-        undecorated = false,
-        transparent = false,
-        resizable = true,
-    ) {
+    // (conditional windows at the bottom are wrapped in !windowDisposed)
+    // Keep the main Window IN composition when hidden to tray or PiP, just like 1.9.3.
+    // Its Compose page state, Home scroll and native peer survive show/hide cycles.
+    // The playback engine stays process-owned; no stream or UI reconstruction on restore.
+    val useSystemTitleBar by DesktopAppearanceSettings.useSystemTitleBar.collectAsState()
+    val linuxImmersiveEnabled = DesktopPlatform.isLinux && !useSystemTitleBar
+    var initialSettingsPage by remember { mutableStateOf<DesktopSettingsPage?>(null) }
+    var appliedLinuxImmersive by remember { mutableStateOf(linuxImmersiveEnabled) }
+    if (appliedLinuxImmersive != linuxImmersiveEnabled) {
+        appliedLinuxImmersive = linuxImmersiveEnabled
+        initialSettingsPage = DesktopSettingsPage.WINDOW_SYSTEM
+    }
+    @Composable
+    fun FrameWindowScope.MainWindowContent() {
         val composeWindow = window
         val linuxPlacement = remember(composeWindow) { DesktopLinuxWindowPlacement(composeWindow) }
         DisposableEffect(composeWindow) {
@@ -314,6 +335,23 @@ private fun desktopMain(
                     ) saveFloatingBounds()
                 }
         }
+        DisposableEffect(composeWindow, linuxPlacement) {
+            if (!DesktopPlatform.isLinux) {
+                onDispose {}
+            } else {
+                val sync = { DesktopWindowMode.adopt(linuxPlacement.placement) }
+                val componentListener = object : ComponentAdapter() {
+                    override fun componentResized(e: ComponentEvent) { sync() }
+                }
+                val stateListener = WindowStateListener { sync() }
+                composeWindow.addComponentListener(componentListener)
+                composeWindow.addWindowStateListener(stateListener)
+                onDispose {
+                    composeWindow.removeComponentListener(componentListener)
+                    composeWindow.removeWindowStateListener(stateListener)
+                }
+            }
+        }
         DisposableEffect(composeWindow) {
             onDispose {
                 saveFloatingBounds()
@@ -356,52 +394,93 @@ private fun desktopMain(
             }
         }
         val isDarkTheme = DesktopTheme.isDark
-        // System mode follows changes while the app remains open and visible. Native probes run off the UI thread.
-        LaunchedEffect(startup, visible, state.isMinimized, DesktopTheme.mode) {
-            if (!visible || state.isMinimized || DesktopTheme.mode != DesktopThemeMode.SYSTEM) {
+        val micaSidebarEnabled by DesktopAppearanceSettings.micaSidebar.collectAsState()
+        val isPitchBlack = isDarkTheme && DesktopTheme.palette.sidebarSurface == Color.Black
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        var windowsTransparencyAllowed by remember { mutableStateOf(true) }
+        LaunchedEffect(composeWindow, micaSidebarEnabled, state.isMinimized, visible, windowFocused) {
+            if (!DesktopPlatform.isWindows || !DesktopSidebarMica.isSupported || !micaSidebarEnabled || !visible || state.isMinimized) {
+                return@LaunchedEffect
+            }
+            windowsTransparencyAllowed = withContext(Dispatchers.IO) { DesktopSidebarMica.isTransparencyAllowed() }
+            while (true) {
+                delay(60_000)
+                windowsTransparencyAllowed = withContext(Dispatchers.IO) { DesktopSidebarMica.isTransparencyAllowed() }
+            }
+        }
+        val windowsMicaSurfaceReady = remember(composeWindow) { DesktopWindowsMicaHost.isPrepared(composeWindow) }
+        val wantRealMica = DesktopPlatform.isWindows &&
+            windowsMicaSurfaceReady &&
+            micaSidebarEnabled &&
+            !fullScreen &&
+            !isPitchBlack &&
+            windowsTransparencyAllowed
+        // System mode and system accent follow changes while the app remains open and visible. Native probes run off the UI thread.
+        LaunchedEffect(startup, visible, state.isMinimized, DesktopTheme.mode, DesktopTheme.useSystemAccent) {
+            val pollDark = DesktopTheme.mode == DesktopThemeMode.SYSTEM
+            val pollAccent = DesktopTheme.useSystemAccent && !DesktopKdeAccent.isAvailable
+            if (!visible || state.isMinimized || (!pollDark && !pollAccent)) {
                 return@LaunchedEffect
             }
             startup.awaitInteractive()
-            DesktopTheme.updateSystemDark(withContext(Dispatchers.IO) { DesktopSystemTheme.isDark() })
+            if (pollDark) DesktopTheme.updateSystemDark(withContext(Dispatchers.IO) { DesktopSystemTheme.isDark() })
+            if (pollAccent) DesktopTheme.updateSystemAccentColors(withContext(Dispatchers.IO) { DesktopSystemTheme.accentColors() })
             while (true) {
                 delay(15_000)
-                DesktopTheme.updateSystemDark(withContext(Dispatchers.IO) { DesktopSystemTheme.isDark() })
+                if (pollDark) DesktopTheme.updateSystemDark(withContext(Dispatchers.IO) { DesktopSystemTheme.isDark() })
+                if (pollAccent) DesktopTheme.updateSystemAccentColors(withContext(Dispatchers.IO) { DesktopSystemTheme.accentColors() })
             }
         }
-        // The KDE accent option follows System Settings changes while open.
-        LaunchedEffect(visible, state.isMinimized, DesktopTheme.useKdeAccent) {
-            if (!visible || state.isMinimized || !DesktopTheme.useKdeAccent) return@LaunchedEffect
+        // On KDE the system accent follows Plasma System Settings changes while open.
+        LaunchedEffect(visible, state.isMinimized, DesktopTheme.useSystemAccent) {
+            if (!visible || state.isMinimized || !DesktopTheme.useSystemAccent) return@LaunchedEffect
             while (true) {
                 withContext(Dispatchers.IO) { DesktopTheme.refreshKdeAccent() }
                 delay(5_000)
             }
         }
-        // Update both the opaque AWT surface and Windows' system caption without remounting UI.
-        LaunchedEffect(composeWindow, isDarkTheme) {
-            val background = if (!isDarkTheme) {
-                java.awt.Color(0xF7F7F9)
+        // Update both the AWT surface and Windows' system caption without remounting UI.
+        LaunchedEffect(composeWindow, isDarkTheme, wantRealMica) {
+            if (DesktopPlatform.isWindows && windowsMicaSurfaceReady) {
+                DesktopWindowsMicaHost.syncSurfaceBackground(composeWindow, wantRealMica, isDarkTheme)
             } else {
-                java.awt.Color.BLACK
+                val background = if (!isDarkTheme) {
+                    java.awt.Color(0xF7F7F9)
+                } else {
+                    java.awt.Color.BLACK
+                }
+                composeWindow.background = background
+                composeWindow.contentPane.background = background
             }
-            composeWindow.background = background
-            composeWindow.contentPane.background = background
             if (DesktopPlatform.isWindows) {
                 DesktopWindowsCaptionAppearance.setDarkMode(isDarkTheme)
             }
         }
+        LaunchedEffect(composeWindow, appIcon, startup) {
+            startup.awaitInteractive()
+            // Fork: window icon always; launcher/.desktop sync only after the
+            // user explicitly picks an icon in Settings, never at startup.
+            val explicitPick = DesktopAppIconSettings.consumeExplicitSelection()
+            DesktopWindowIcon.applyAndSync(composeWindow, appIcon, syncSystemLauncher = explicitPick)
+        }
         DisposableEffect(composeWindow) {
             onDispose {
+                DesktopWindowIcon.release(composeWindow)
                 DesktopWindowsCaptionAppearance.detach(composeWindow)
                 if (DesktopPlatform.isWindows) {
                     DesktopWindowsTaskbarControls.detach(composeWindow)
-                    DesktopWindowsNativeCaption.detach(composeWindow)
+                    DesktopWindowsNativeCaption.detachAll(composeWindow)
                 }
             }
         }
+        var wasVisible by remember(composeWindow) { mutableStateOf(visible) }
         LaunchedEffect(composeWindow, visible) {
-            if (DesktopPlatform.isWindows && visible) {
+            val becameVisible = !wasVisible && visible
+            wasVisible = visible
+            if (DesktopPlatform.isWindows && becameVisible) {
                 delay(150)
                 DesktopWindowsTaskbarControls.resync(composeWindow)
+                DesktopWindowIcon.applyAndSync(composeWindow, appIcon, syncSystemLauncher = false)
             }
         }
         LaunchedEffect(raiseRequest) {
@@ -419,34 +498,47 @@ private fun desktopMain(
             }
         }
         val openingSize = remember { state.size }
+        var windowsCaptionReady by remember(composeWindow) { mutableStateOf(false) }
         LaunchedEffect(composeWindow) {
-            // The client stays opaque even when DWM accepts a caption material.
-            val initialBackground = if (!isDarkTheme) {
-                java.awt.Color(0xF7F7F9)
+            if (DesktopPlatform.isWindows && windowsMicaSurfaceReady) {
+                DesktopWindowsMicaHost.syncSurfaceBackground(composeWindow, wantRealMica, isDarkTheme)
             } else {
-                java.awt.Color.BLACK
+                val initialBackground = if (!isDarkTheme) {
+                    java.awt.Color(0xF7F7F9)
+                } else {
+                    java.awt.Color.BLACK
+                }
+                composeWindow.background = initialBackground
+                composeWindow.contentPane.background = initialBackground
             }
-            composeWindow.background = initialBackground
-            composeWindow.contentPane.background = initialBackground
             if (DesktopPlatform.isWindows) {
                 // AWT dimensions use logical screen coordinates; its peer applies monitor DPI.
                 // Leave the opening size to rememberWindowState, including native frame insets.
                 composeWindow.minimumSize = Dimension(DesktopMainWindowGeometry.MIN_WIDTH, DesktopMainWindowGeometry.MIN_HEIGHT)
-                // Styling may need the HWND created a frame after composition. Its failure never
-                // changes or recreates the decorated window.
-                repeat(10) {
-                    if (DesktopWindowsCaptionAppearance.attach(composeWindow)) {
-                        DesktopWindowBackdrop.apply()
-                        val initialTitleBarPx = (DesktopWindowsCaptionMetrics.INTEGRATED_TITLE_BAR_HEIGHT.value *
-                            composeWindow.graphicsConfiguration.defaultTransform.scaleY).roundToInt()
-                        DesktopWindowsNativeCaption.attach(composeWindow, initialTitleBarPx)
+                // Unpack and load native Windows DLLs off the EDT to avoid blocking the Win32 message loop.
+                withContext(Dispatchers.IO) {
+                    DesktopWindowsCaptionAppearance.preload()
+                    DesktopWindowsNativeCaption.preload()
+                    DesktopWindowsTaskbarControls.preload()
+                    DesktopWindowsNativeAudio.preload()
+                }
+                // Styling may need the HWND created a frame after composition. Never gate the
+                // integrated caption or taskbar controls on optional DWM attribute styling.
+                repeat(40) {
+                    val hwndReady = composeWindow.isDisplayable &&
+                        runCatching { com.sun.jna.Native.getWindowPointer(composeWindow) }.getOrNull()
+                            ?.let { com.sun.jna.Pointer.nativeValue(it) != 0L } == true
+                    if (hwndReady) {
+                        DesktopWindowsCaptionAppearance.attach(composeWindow)
+                        windowsCaptionReady = true
                         DesktopWindowsNativeAudio.attachWindow(composeWindow)
                         DesktopWindowsTaskbarControls.attach(composeWindow)
                         return@LaunchedEffect
                     }
                     delay(50)
                 }
-                DesktopWindowBackdrop.apply()
+                DesktopWindowsCaptionAppearance.attach(composeWindow)
+                windowsCaptionReady = true
                 DesktopWindowsNativeAudio.attachWindow(composeWindow)
                 DesktopWindowsTaskbarControls.attach(composeWindow)
             } else {
@@ -466,6 +558,37 @@ private fun desktopMain(
                 )
             }
         }
+        LaunchedEffect(composeWindow, windowsCaptionReady, useSystemTitleBar) {
+            if (!DesktopPlatform.isWindows || !windowsCaptionReady) return@LaunchedEffect
+            if (useSystemTitleBar) {
+                DesktopWindowsNativeCaption.detach(composeWindow)
+            } else {
+                val initialTitleBarPx = (DesktopWindowsCaptionMetrics.INTEGRATED_TITLE_BAR_HEIGHT.value *
+                    composeWindow.graphicsConfiguration.defaultTransform.scaleY).roundToInt()
+                DesktopWindowsNativeCaption.attach(composeWindow, initialTitleBarPx)
+            }
+        }
+        LaunchedEffect(composeWindow, windowsCaptionReady, wantRealMica, isDarkTheme, useSystemTitleBar) {
+            if (!DesktopPlatform.isWindows || !windowsCaptionReady) return@LaunchedEffect
+            val applied = DesktopWindowsNativeCaption.setMicaBackdrop(
+                composeWindow,
+                enabled = wantRealMica,
+                darkMode = isDarkTheme,
+            )
+            if (windowsMicaSurfaceReady) {
+                DesktopWindowsMicaHost.syncSurfaceBackground(
+                    composeWindow,
+                    micaActive = wantRealMica && applied,
+                    isDarkTheme = isDarkTheme,
+                )
+            }
+            if (!wantRealMica || !applied) {
+                DesktopWindowsCaptionAppearance.setDarkMode(isDarkTheme)
+                if (useSystemTitleBar) {
+                    DesktopWindowBackdrop.apply()
+                }
+            }
+        }
         val uiScalePercent by DesktopUiScaleSettings.percent.collectAsState()
         val systemDensity = LocalDensity.current
         val uiDensity = remember(systemDensity, uiScalePercent, x11WindowScale) {
@@ -475,14 +598,13 @@ private fun desktopMain(
         // Only lyrics can opt out of the focus-based frame limiter; when the main window is
         // minimized or hidden, keep the frame loop suspended regardless of the preference.
         val animateLyricsWhileUnfocused by DesktopAppearanceSettings.animateLyricsWhileUnfocused.collectAsState()
-        val lyricsWindowFocused = LocalWindowInfo.current.isWindowFocused
-        LaunchedEffect(lyricsWindowFocused, visible) {
-            if (lyricsWindowFocused && visible) PhoneConnectController.onForeground()
+        LaunchedEffect(windowFocused, visible) {
+            if (windowFocused && visible) PhoneConnectController.onForeground()
         }
         val lyricsAnimationAllowed = shouldAnimateDesktopLyrics(
             windowVisible = visible,
             windowMinimized = state.isMinimized,
-            windowFocused = lyricsWindowFocused,
+            windowFocused = windowFocused,
             animateWhenUnfocused = animateLyricsWhileUnfocused,
         )
         val windowActions = remember(state, closeWindow) {
@@ -498,6 +620,7 @@ private fun desktopMain(
         CompositionLocalProvider(
             LocalDensity provides uiDensity,
             LocalDesktopSystemDensity provides captionSystemDensity,
+            LocalDesktopNativeWindow provides composeWindow,
             LocalLyricAnimationAllowed provides lyricsAnimationAllowed,
             LocalDesktopWindowActions provides windowActions,
         ) {
@@ -510,10 +633,45 @@ private fun desktopMain(
                 // at full quality, video included, no resolution cap.
                 if (presentationVisible || !trayPerformanceMode) {
                     DesktopFlyoutHost {
-                        BitChordDesktopApp(welcomeLaunch, pipHost, playbackService, startup)
+                        BitChordDesktopApp(welcomeLaunch, pipHost, playbackService, startup, initialSettingsPage)
                     }
                 }
             }
         }
     }
+
+    if (!windowDisposed) {
+    if (DesktopPlatform.isWindows && DesktopSidebarMica.isSupported) {
+        @OptIn(ExperimentalComposeUiApi::class)
+        SwingWindow(
+            onCloseRequest = closeWindow,
+            state = state,
+            visible = visible,
+            title = "BitChord [PROVA Revived 1.11.1]",
+            icon = null,
+            decoration = WindowDecoration.SystemDefault,
+            transparent = false,
+            resizable = true,
+            init = { composeWindow -> DesktopWindowsMicaHost.prepareBeforeShow(composeWindow) },
+        ) {
+            MainWindowContent()
+        }
+    } else {
+        key(linuxImmersiveEnabled) {
+            Window(
+                onCloseRequest = closeWindow,
+                visible = visible,
+                title = "BitChord [PROVA Revived 1.11.1]",
+                icon = painterResource(Res.drawable.logo),
+                state = state,
+                // Linux uses client-side immersive decorations when enabled; otherwise the OS draws its frame.
+                undecorated = linuxImmersiveEnabled,
+                transparent = false,
+                resizable = true,
+            ) {
+                MainWindowContent()
+            }
+        }
+    }
+}
 }

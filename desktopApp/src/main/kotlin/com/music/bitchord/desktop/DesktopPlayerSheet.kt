@@ -10,6 +10,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -26,6 +27,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -41,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -49,8 +53,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.music.bitchord.desktop.backdrop.backdrops.layerBackdrop
+import com.music.bitchord.desktop.backdrop.backdrops.rememberLayerBackdrop
+import com.music.bitchord.desktop.backdrop.isRuntimeShaderSupported
 import com.music.bitchord.ui.player.LocalCenteredLyrics
 import com.music.bitchord.ui.player.LocalPlayerSheetChromeVisibility
+import com.music.bitchord.ui.player.LocalPlayerSheetTopBarHeight
 import com.music.bitchord.ui.player.LocalPlayerSheetTopEndInset
 import com.music.bitchord.ui.player.playerGlassCircle
 import kotlinx.coroutines.launch
@@ -142,32 +150,73 @@ internal fun DesktopPlayerSheet(
 
         val fullscreen by DesktopWindowMode.fullScreen.collectAsState()
         val uiScalePercent by DesktopUiScaleSettings.percent.collectAsState()
+        val useSystemTitleBar by DesktopAppearanceSettings.useSystemTitleBar.collectAsState()
+        val linuxImmersive = LocalDesktopLinuxImmersive.current
         val captionInsetEnd = DesktopWindowsCaptionMetrics.captionInsetEnd(
             isWindows = DesktopPlatform.isWindows,
             isFullscreen = fullscreen,
             uiScalePercent = uiScalePercent,
-        )
-        val topEndChromeInset = 14.dp + captionInsetEnd + (if (onOpenPip != null) 34.dp + 8.dp else 0.dp) + 34.dp + 8.dp
+            isNativeCaptionAttached = DesktopWindowsNativeCaption.attachedRevision >= 0 && DesktopWindowsNativeCaption.isAttached,
+            useSystemTitleBar = useSystemTitleBar,
+        ) + linuxImmersive.trailingInset
+        val captionInsetStart = linuxImmersive.leadingInset
+        val useOldFullscreenControls by DesktopAppearanceSettings.useOldFullscreenControls.collectAsState()
+        val appleFullscreenControls = !useOldFullscreenControls
+        val endPad = if (linuxImmersive.active && linuxImmersive.trailingInset > 0.dp) {
+            captionInsetEnd
+        } else {
+            14.dp + captionInsetEnd
+        }
+        val topEndChromeInset = if (appleFullscreenControls) {
+            endPad
+        } else {
+            endPad + (if (onOpenPip != null) 34.dp + 8.dp else 0.dp) + 34.dp + 8.dp
+        }
+        val topBarHeight = if (linuxImmersive.active) linuxImmersive.titleBarHeight else 0.dp
         val chromeAlpha by animateFloatAsState(
             targetValue = if (chromeVisible) 1f else 0f,
             animationSpec = tween(if (chromeVisible) 180 else 280),
             label = "playerSheetChromeAlpha",
         )
+        val allowBlur = DesktopAppearanceSettings.blurEnabled(DesktopBlurArea.APP_CHROME)
+        val liquidGlassEnabled by DesktopAppearanceSettings.liquidGlass.collectAsState()
+        val useLiveGlassBackdrop = appleFullscreenControls && allowBlur && liquidGlassEnabled && isRuntimeShaderSupported()
+        val sheetBackdrop = if (useLiveGlassBackdrop) rememberLayerBackdrop() else null
+        val pillShape = RoundedCornerShape(percent = 50)
 
         @Composable
         fun BoxScope.SheetChromeAndContent() {
-            CompositionLocalProvider(
-                LocalCenteredLyrics provides true,
-                LocalPlayerSheetTopEndInset provides topEndChromeInset,
-                LocalPlayerSheetChromeVisibility provides { show -> chromeVisible = show },
-            ) { content(windowWidth, windowHeight) }
-            if (chromeAlpha > 0.01f) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(if (sheetBackdrop != null) Modifier.layerBackdrop(sheetBackdrop) else Modifier),
+            ) {
+                CompositionLocalProvider(
+                    LocalCenteredLyrics provides true,
+                    LocalPlayerSheetTopEndInset provides topEndChromeInset,
+                    LocalPlayerSheetTopBarHeight provides topBarHeight,
+                    LocalPlayerSheetChromeVisibility provides { show -> chromeVisible = show },
+                ) { content(windowWidth, windowHeight) }
+            }
+            if (chromeAlpha > 0.01f && !appleFullscreenControls) {
+                val startPad = if (linuxImmersive.active && captionInsetStart > 0.dp) {
+                    captionInsetStart
+                } else {
+                    14.dp + captionInsetStart
+                }
                 Box(
                     Modifier
                         .align(Alignment.TopStart)
-                        .padding(14.dp)
+                        .then(
+                            if (linuxImmersive.active) {
+                                Modifier.padding(start = startPad).height(linuxImmersive.titleBarHeight)
+                            } else {
+                                Modifier.padding(start = startPad, top = 14.dp, bottom = 14.dp, end = 14.dp)
+                            },
+                        )
                         .graphicsLayer { alpha = chromeAlpha }
                         .registerTitleBarInteractive("player_sheet_dismiss"),
+                    contentAlignment = Alignment.Center,
                 ) {
                     val dismissInteraction = remember { MutableInteractionSource() }
                     val dismissHovered by dismissInteraction.collectIsHoveredAsState()
@@ -194,10 +243,17 @@ internal fun DesktopPlayerSheet(
                 Row(
                     Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 14.dp, bottom = 8.dp, start = 8.dp, end = 14.dp + captionInsetEnd)
+                        .then(
+                            if (linuxImmersive.active) {
+                                Modifier.padding(start = 8.dp, end = endPad).height(linuxImmersive.titleBarHeight)
+                            } else {
+                                Modifier.padding(top = 14.dp, bottom = 8.dp, start = 8.dp, end = endPad)
+                            },
+                        )
                         .graphicsLayer { alpha = chromeAlpha }
                         .registerTitleBarInteractive("player_sheet_actions"),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (onOpenPip != null) DesktopPipLauncher(onOpenPip, tint = Color.White, iconSize = 18.dp, glass = true)
                     val fsInteraction = remember { MutableInteractionSource() }
@@ -222,12 +278,137 @@ internal fun DesktopPlayerSheet(
                         )
                     }
                 }
+            } else if (chromeAlpha > 0.01f) {
+                val startPad = if (linuxImmersive.active && captionInsetStart > 0.dp) {
+                    captionInsetStart
+                } else {
+                    14.dp + captionInsetStart
+                }
+                CompositionLocalProvider(LocalDesktopBackdrop provides sheetBackdrop) {
+                    Row(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .then(
+                                if (linuxImmersive.active) {
+                                    Modifier.padding(start = startPad).height(linuxImmersive.titleBarHeight)
+                                } else {
+                                    Modifier.padding(start = startPad, top = 14.dp, bottom = 14.dp, end = 14.dp)
+                                },
+                            )
+                            .graphicsLayer { alpha = chromeAlpha },
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val dismissInteraction = remember { MutableInteractionSource() }
+                        val dismissHovered by dismissInteraction.collectIsHoveredAsState()
+                        Box(
+                            Modifier
+                                .size(40.dp)
+                                .desktopApplePlayerLiquidGlass(CircleShape)
+                                .registerTitleBarInteractive("player_sheet_dismiss"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                                    .background(if (dismissHovered) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+                                    .hoverable(dismissInteraction)
+                                    .plainClickable(
+                                        interactionSource = dismissInteraction,
+                                        indication = null,
+                                        onClick = onDismiss,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    DesktopIcons.Window.ExpandMore,
+                                    "Minimize player",
+                                    tint = Color.White.copy(alpha = if (dismissHovered) 0.98f else 0.92f),
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+                        val fsInteraction = remember { MutableInteractionSource() }
+                        val fsHovered by fsInteraction.collectIsHoveredAsState()
+                        if (onOpenPip != null) {
+                            Row(
+                                Modifier
+                                    .height(40.dp)
+                                    .desktopApplePlayerLiquidGlass(pillShape)
+                                    .padding(horizontal = 3.dp)
+                                    .registerTitleBarInteractive("player_sheet_actions"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                DesktopPipLauncher(
+                                    onOpenPip,
+                                    tint = Color.White,
+                                    iconSize = 19.dp,
+                                    inPill = true,
+                                )
+                                Box(
+                                    Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(if (fsHovered) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+                                        .hoverable(fsInteraction)
+                                        .plainClickable(
+                                            interactionSource = fsInteraction,
+                                            indication = null,
+                                            onClick = { DesktopWindowMode.toggle() },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (fullscreen) DesktopIcons.Window.ExitFullscreen else DesktopIcons.Window.Fullscreen,
+                                        "Toggle fullscreen",
+                                        tint = Color.White.copy(alpha = if (fsHovered) 0.98f else 0.92f),
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            Box(
+                                Modifier
+                                    .size(40.dp)
+                                    .desktopApplePlayerLiquidGlass(CircleShape)
+                                    .registerTitleBarInteractive("player_sheet_actions"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                        .background(if (fsHovered) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+                                        .hoverable(fsInteraction)
+                                        .plainClickable(
+                                            interactionSource = fsInteraction,
+                                            indication = null,
+                                            onClick = { DesktopWindowMode.toggle() },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (fullscreen) DesktopIcons.Window.ExitFullscreen else DesktopIcons.Window.Fullscreen,
+                                        "Toggle fullscreen",
+                                        tint = Color.White.copy(alpha = if (fsHovered) 0.98f else 0.92f),
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
+            // The handle the landscape player draws at its top edge, made to do
+            // on a click what it promises for a drag.
             if (dragToDismiss) Box(
                 Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth(HANDLE_HIT_WIDTH_FRACTION)
                     .height(HANDLE_HIT_HEIGHT)
+                    .registerTitleBarInteractive("player_sheet_handle")
                     .plainClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,

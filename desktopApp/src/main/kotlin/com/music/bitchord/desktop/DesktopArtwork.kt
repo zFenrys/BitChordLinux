@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -38,6 +39,9 @@ import okhttp3.Callback
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -56,7 +60,7 @@ internal object DesktopArtworkCache {
      * large one does not decide it may hold half a gigabyte of thumbnails.
      */
     internal val budgetBytes: Long =
-        (Runtime.getRuntime().maxMemory() / 24).coerceIn(16L * 1024 * 1024, 24L * 1024 * 1024)
+        (Runtime.getRuntime().maxMemory() / 48).coerceIn(12L * 1024 * 1024, 16L * 1024 * 1024)
 
     private val artworkHttp by lazy {
         Http.imageClient.newBuilder()
@@ -91,6 +95,44 @@ internal object DesktopArtworkCache {
     suspend fun load(url: String?): ImageBitmap? {
         if (url.isNullOrBlank()) return null
         return images.value.load(url) {
+            // Local file:// artwork URIs cannot go through OkHttp.
+            if (url.startsWith("file:")) {
+                return@load try {
+                    val path = Path.of(URI(url))
+                    if (!Files.isRegularFile(path)) return@load null
+                    val bytes = withContext(Dispatchers.IO) { Files.readAllBytes(path) }
+                    currentCoroutineContext().ensureActive()
+                    decodePermits.withPermit {
+                        withContext(Dispatchers.Default) {
+                            currentCoroutineContext().ensureActive()
+                            bytes.decodeToImageBitmap()
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            // Prefer the persistent offline cover cache so downloaded tracks & playlists
+            // render instantly without waiting on network retries.
+            val cachedBytes = withContext(Dispatchers.IO) { DesktopOfflineArtwork.read(url) }
+            if (cachedBytes != null) {
+                val cached = try {
+                    currentCoroutineContext().ensureActive()
+                    decodePermits.withPermit {
+                        withContext(Dispatchers.Default) {
+                            currentCoroutineContext().ensureActive()
+                            cachedBytes.decodeToImageBitmap()
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                if (cached != null) return@load cached
+            }
             var loaded: ImageBitmap? = null
             for (attempt in 0 until ARTWORK_ATTEMPTS) {
                 if (attempt > 0) delay(ARTWORK_RETRY_BASE_MS * attempt)
@@ -152,6 +194,7 @@ fun DesktopArtwork(
     url: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.Center,
     contentDescription: String? = null,
     px: Int? = null,
     hoverMode: ArtworkHoverMode? = null,
@@ -196,6 +239,7 @@ fun DesktopArtwork(
                 painter = painter,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
+                alignment = alignment,
                 modifier = modifier,
             )
         }
@@ -214,6 +258,7 @@ fun DesktopArtwork(
                     painter = painter,
                     contentDescription = contentDescription,
                     contentScale = contentScale,
+                    alignment = alignment,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

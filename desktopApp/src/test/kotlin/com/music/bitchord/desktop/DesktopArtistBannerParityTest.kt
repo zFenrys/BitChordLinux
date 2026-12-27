@@ -69,6 +69,12 @@ class DesktopArtistBannerParityTest {
         assertTrue(shouldUseCircularArtistFallback(artistArt(wideVideoUrl = null, squareVideoUrl = null)))
         assertFalse(shouldUseCircularArtistFallback(artistArt(wideVideoUrl = "https://example.com/wide.m3u8")))
         assertFalse(shouldUseCircularArtistFallback(artistArt(squareVideoUrl = "https://example.com/square.m3u8")))
+
+        // BitChord-PC parity: wide static banners from Apple or YouTube also stay full-bleed (non-circular).
+        val wideApple = artistArt().copy(heroAspect = 2f)
+        assertFalse(shouldUseCircularArtistHero(ArtistHeroSource.APPLE, wideApple, HeroDimensions(1920, 1080), null))
+        assertFalse(shouldUseCircularArtistHero(ArtistHeroSource.YOUTUBE, null, null, HeroDimensions(1920, 1080)))
+        assertTrue(shouldUseCircularArtistHero(ArtistHeroSource.YOUTUBE, null, null, HeroDimensions(800, 800)))
     }
 
     @Test
@@ -93,6 +99,43 @@ class DesktopArtistBannerParityTest {
             fallbackSurface = Color(0xFF18181A),
         )
         assertTrue(pastel.luminance() < 0.08f)
+    }
+
+    @Test
+    fun collectionBackdropWashUsesSoftLightTintInLightModeAndDarkWashInDarkMode() {
+        val lightFallback = Color(0xFFF5F5F7)
+        val darkFallback = Color(0xFF18181A)
+
+        val warmLightWash = resolveCollectionBackdropWash(
+            argb = 0xFF8A6838.toInt(),
+            isLightTheme = true,
+            fallbackSurface = lightFallback,
+        )
+        assertTrue(warmLightWash.luminance() > 0.75f)
+
+        val monochromeLightWash = resolveCollectionBackdropWash(
+            argb = 0xFF202020.toInt(),
+            isLightTheme = true,
+            fallbackSurface = lightFallback,
+        )
+        assertEquals(lightFallback, monochromeLightWash)
+
+        val nullLightWash = resolveCollectionBackdropWash(
+            argb = null,
+            isLightTheme = true,
+            fallbackSurface = lightFallback,
+        )
+        assertEquals(lightFallback, nullLightWash)
+
+        val warmDarkWash = resolveCollectionBackdropWash(
+            argb = 0xFF8A6838.toInt(),
+            isLightTheme = false,
+            fallbackSurface = darkFallback,
+        )
+        assertEquals(
+            appleArtistWash(0xFF8A6838.toInt(), isLightTheme = false, fallbackSurface = darkFallback),
+            warmDarkWash,
+        )
     }
 
     @Test

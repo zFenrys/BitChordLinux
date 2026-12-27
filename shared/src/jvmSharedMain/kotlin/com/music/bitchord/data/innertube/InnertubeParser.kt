@@ -9,6 +9,7 @@ import com.music.bitchord.data.model.ArtistRef
 import com.music.bitchord.data.model.completeArtistCredits
 import com.music.bitchord.data.model.BrowseItem
 import com.music.bitchord.data.model.BrowseType
+import com.music.bitchord.data.model.HomeChip
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.LibraryState
 import com.music.bitchord.data.model.LikeStatus
@@ -206,6 +207,26 @@ object InnertubeParser {
                 ?: section.o("gridRenderer")?.let(::gridShelf)
         }
     }
+
+    /**
+     * The chips across the top of Home. Each one's navigation endpoint is
+     * FEmusic_home again, with the params that narrow it to that chip.
+     */
+    fun parseHomeChips(response: JsonObject): List<HomeChip> =
+        response.o("contents")
+            .o("singleColumnBrowseResultsRenderer").a("tabs")?.firstOrNull()
+            .o("tabRenderer").o("content").o("sectionListRenderer")
+            .o("header").o("chipCloudRenderer").a("chips")
+            .orEmpty()
+            .mapNotNull { chip ->
+                val renderer = chip.o("chipCloudChipRenderer") ?: return@mapNotNull null
+                val endpoint = renderer.o("navigationEndpoint").o("browseEndpoint") ?: return@mapNotNull null
+                if (endpoint.s("browseId") != "FEmusic_home") return@mapNotNull null
+                val params = endpoint.s("params")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val title = renderer.o("text").runs().trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                HomeChip(title, params)
+            }
+            .distinctBy { it.title }
 
     /**
      * The Moods & genres browse page is a set of navigation-button grids, not
@@ -608,10 +629,17 @@ object InnertubeParser {
      * generic walk.
      */
     fun parsePlaylistShelf(root: JsonElement): PlaylistShelfPage? {
+        // A later page of the playlist's own rows can also come appended by an
+        // action, with no `continuationContents` at all: the shape a long
+        // playlist's second page now has. Read as nothing, a reorder saw only
+        // the first 100 rows (#947).
+        val appended = root.a("onResponseReceivedActions")?.firstNotNullOfOrNull { it.o("appendContinuationItemsAction") }
         val scope: JsonElement = root.o("continuationContents")
+            ?: appended
             ?: root.o("contents").o("twoColumnBrowseResultsRenderer").o("secondaryContents")
             ?: return null
         val playlistScope = scope.o("musicPlaylistShelfContinuation")
+            ?: appended?.takeIf { scope === it }
             ?: collectRenderers(scope, "musicPlaylistShelfRenderer").firstOrNull()
         val suggestionShelves = collectRenderers(scope, "musicShelfRenderer")
             .filter { it.o("title").runs() == "Suggestions" }
@@ -699,6 +727,8 @@ object InnertubeParser {
                 .o("watchEndpoint").s("videoId")
             ?: return null
 
+        if (renderer.isPrivateUpload()) UploadedTracks.mark(videoId)
+
         val columns = renderer.a("flexColumns").orEmpty()
         val title = columns.getOrNull(0)
             .o("musicResponsiveListItemFlexColumnRenderer").o("text").runs()
@@ -742,6 +772,17 @@ object InnertubeParser {
 
         val thumbnails = renderer.o("thumbnail").o("musicThumbnailRenderer")
             .o("thumbnail").a("thumbnails")
+        // YouTube also stamps ordinary music uploads on a non-music audio
+        // track page as PODCAST_EPISODE, billed to an artist rather than a
+        // show. Only a row that says "Episode" or links to a show is an
+        // episode; any other row carrying the type is a video.
+        val episode = rowType == "episode" || hasPodcastShowLink(subtitleRuns)
+        val rawVideoType = renderer.musicVideoType()
+        val videoType = if (rawVideoType == MUSIC_VIDEO_TYPE_PODCAST_EPISODE && !episode) {
+            true
+        } else {
+            rawVideoType.asVideoOrNull()
+        }
 
         return Song(
             videoId = videoId,
@@ -765,10 +806,13 @@ object InnertubeParser {
             // is simply absent, which is what makes "remove from playlist"
             // offer itself exactly where it means something.
             setVideoId = renderer.o("playlistItemData").s("playlistSetVideoId"),
-            // The row type word is the clean signal when present ("All" tab);
-            // otherwise a music-video upload gives itself away with widescreen
-            // art where a catalogue track has square album cover art.
-            isVideo = renderer.watchVideoFlag() ?: (rowType == "video" || thumbnails.isNotSquare()),
+            // The row type word is the clean signal when present ("All" tab).
+            // YouTube also states the kind on the play endpoint, and that is
+            // the one to trust over art: a music video can carry a square
+            // thumbnail, while a catalogue track can carry a widescreen one.
+            // Art is only the fallback for a row that says neither. Not an
+            // episode, whose art is a widescreen still too.
+            isVideo = !episode && (rowType == "video" || (videoType ?: thumbnails.isNotSquare())),
             isExplicit = renderer.hasExplicitBadge(),
             // Extract the "Remove from history" feedback token from the row's menu, if present.
             feedbackToken = extractFeedbackToken(renderer),
@@ -799,6 +843,8 @@ object InnertubeParser {
         }
         val thumbnails = renderer.o("thumbnail").o("musicThumbnailRenderer")
             .o("thumbnail").a("thumbnails")
+        val videoType = renderer.o("onTap").o("watchEndpoint")
+            .watchMusicVideoType().asVideoOrNull()
 
         return Song(
             videoId = videoId,
@@ -813,7 +859,7 @@ object InnertubeParser {
             artists = completeArtistCredits(artist.orEmpty(), credits.artists),
             albumId = credits.albumId,
             albumName = credits.albumName,
-            isVideo = renderer.watchVideoFlag() ?: (rowType == "video" || thumbnails.isNotSquare()),
+            isVideo = rowType == "video" || (videoType ?: thumbnails.isNotSquare()),
             isExplicit = renderer["subtitleBadges"].hasExplicitBadge(),
         )
     }
@@ -1208,10 +1254,140 @@ object InnertubeParser {
         listOfNotNull(wrapper.o("primaryRenderer").o("playlistPanelVideoRenderer")) +
             wrapper.a("counterpart").orEmpty().mapNotNull { it.o("counterpartRenderer").o("playlistPanelVideoRenderer") }
 
+    /**
+     * A counterpart's `segmentMap`; YouTube encodes int64 millisecond values
+     * as strings or numbers, so both forms are accepted.
+     */
+    private fun timeMapOf(counterpart: JsonObject): VersionTimeMap? {
+        val segments = counterpart.o("segmentMap").a("segment").orEmpty().mapNotNull { elem ->
+            val seg = elem as? JsonObject ?: return@mapNotNull null
+            val from = seg.s("primaryVideoStartTimeMilliseconds")?.toLongOrNull() ?: return@mapNotNull null
+            val to = seg.s("counterpartVideoStartTimeMilliseconds")?.toLongOrNull() ?: return@mapNotNull null
+            val length = seg.s("durationMilliseconds")?.toLongOrNull() ?: return@mapNotNull null
+            if (length > 0L) VersionSegment(fromStartMs = from, toStartMs = to, durationMs = length) else null
+        }
+        return if (segments.isNotEmpty()) VersionTimeMap(segments) else null
+    }
+
+    /** Which half of a paired row is the video: by stated type, else by the other half's type, else by album absence. */
+    private fun isVideoRow(self: JsonObject, other: JsonObject): Boolean {
+        val mine = self.musicVideoType()
+        if (mine != null) return mine != MUSIC_VIDEO_TYPE_ATV
+        val theirs = other.musicVideoType()
+        return if (theirs != null) theirs == MUSIC_VIDEO_TYPE_ATV else panelSong(self)?.albumId == null
+    }
+
+    /** A watch-queue `playlistPanelVideoRenderer` parsed as a [Song]. */
+    private fun panelSong(renderer: JsonObject): Song? {
+        val videoId = renderer.s("videoId") ?: return null
+        val title = renderer.o("title").runs()
+        if (title.isBlank()) return null
+        // The byline packs artist, views and likes into one run list; only
+        // the leading runs before the first bullet are the credit.
+        val bylineRuns = renderer.o("longBylineText").a("runs").orEmpty()
+        val byline = bylineRuns.map { it.s("text").orEmpty() }
+        val artist = byline.takeWhile { !it.contains("•") }.joinToString("").trim()
+        val credits = creditsOf(bylineRuns)
+        val type = renderer.musicVideoType()
+        return Song(
+            videoId = videoId,
+            title = title,
+            artist = artist,
+            thumbnailUrl = renderer.o("thumbnail").a("thumbnails").best(),
+            durationText = renderer.o("lengthText").runs().takeIf { it.isNotBlank() },
+            artistId = credits.artistId,
+            artists = completeArtistCredits(artist, credits.artists),
+            albumId = credits.albumId,
+            albumName = credits.albumName,
+            isVideo = type.asVideoOrNull() ?: byline.any { it.contains("views", ignoreCase = true) },
+            isExplicit = renderer.hasExplicitBadge(),
+        )
+    }
+
+    /**
+     * What YouTube Music says about [videoId] in a watch-queue (`next`)
+     * response: whether it is a song or music video, and its officially paired
+     * other cut with `segmentMap` alignment (if present). The pair may come
+     * back either way round: [videoId] as primary or as counterpart.
+     */
+    fun parseVersions(root: JsonElement, videoId: String): VersionInfo? {
+        for (wrapper in collectRenderers(root, "playlistPanelVideoWrapperRenderer")) {
+            val primary = wrapper.o("primaryRenderer").o("playlistPanelVideoRenderer") ?: continue
+            val counterparts = wrapper.a("counterpart").orEmpty().mapNotNull { it as? JsonObject }
+            if (primary.s("videoId") == videoId) {
+                val match = counterparts.firstOrNull {
+                    it.o("counterpartRenderer").o("playlistPanelVideoRenderer") != null
+                } ?: continue
+                val other = match.o("counterpartRenderer").o("playlistPanelVideoRenderer") ?: continue
+                val track = panelSong(other) ?: continue
+                return VersionInfo(
+                    isVideo = isVideoRow(primary, other),
+                    self = panelSong(primary),
+                    official = OfficialVersion(song = track, map = timeMapOf(match)),
+                )
+            }
+            val asCounterpart = counterparts.firstOrNull {
+                it.o("counterpartRenderer").o("playlistPanelVideoRenderer").s("videoId") == videoId
+            } ?: continue
+            val self = asCounterpart.o("counterpartRenderer").o("playlistPanelVideoRenderer") ?: continue
+            val track = panelSong(primary) ?: continue
+            return VersionInfo(
+                isVideo = isVideoRow(self, primary),
+                self = panelSong(self),
+                official = OfficialVersion(song = track, map = timeMapOf(asCounterpart)?.inverted()),
+            )
+        }
+        // No pair: the track's own row still states whether it is a song or video.
+        val own = collectRenderers(root, "playlistPanelVideoRenderer")
+            .firstOrNull { it.s("videoId") == videoId } ?: return null
+        val type = own.musicVideoType()
+        val self = panelSong(own)
+        return VersionInfo(
+            isVideo = if (type != null) type != MUSIC_VIDEO_TYPE_ATV else self?.albumId == null,
+            self = self,
+            official = null,
+        )
+    }
+
     /** A catalogue song (ATV), as opposed to a music video upload. */
-    private fun JsonObject.isAudioTrack(): Boolean =
-        o("navigationEndpoint").o("watchEndpoint").o("watchEndpointMusicSupportedConfigs")
-            .o("watchEndpointMusicConfig").s("musicVideoType") == "MUSIC_VIDEO_TYPE_ATV"
+    private fun JsonObject.isAudioTrack(): Boolean = musicVideoType() == MUSIC_VIDEO_TYPE_ATV
+
+    /**
+     * The kind YouTube says this row is, where it says so.
+     *
+     * A track row states it on the play button's watch endpoint rather than on
+     * a top-level `navigationEndpoint`, so both placements are read. Null means
+     * the response did not say, and callers fall back to the art's shape.
+     */
+    private fun JsonObject.musicVideoType(): String? =
+        o("navigationEndpoint").o("watchEndpoint").watchMusicVideoType()
+            ?: o("overlay").o("musicItemThumbnailOverlayRenderer").o("content")
+                .o("musicPlayButtonRenderer").o("playNavigationEndpoint")
+                .o("watchEndpoint").watchMusicVideoType()
+
+    private fun JsonObject?.watchMusicVideoType(): String? =
+        o("watchEndpointMusicSupportedConfigs").o("watchEndpointMusicConfig").s("musicVideoType")
+
+    /** True for a video upload, false for a catalogue track, null when unstated. */
+    private fun String?.asVideoOrNull(): Boolean? = when (this) {
+        MUSIC_VIDEO_TYPE_ATV -> false
+        MUSIC_VIDEO_TYPE_OMV, MUSIC_VIDEO_TYPE_UGC -> true
+        else -> null
+    }
+
+    private fun hasPodcastShowLink(runs: List<JsonElement>): Boolean =
+        runs.any { run ->
+            run.o("navigationEndpoint").o("browseEndpoint")
+                .o("browseEndpointContextSupportedConfigs")
+                .o("browseEndpointContextMusicConfig")
+                .s("pageType") == PAGE_TYPE_PODCAST_SHOW
+        }
+
+    private const val MUSIC_VIDEO_TYPE_ATV = "MUSIC_VIDEO_TYPE_ATV"
+    private const val MUSIC_VIDEO_TYPE_OMV = "MUSIC_VIDEO_TYPE_OMV"
+    private const val MUSIC_VIDEO_TYPE_UGC = "MUSIC_VIDEO_TYPE_UGC"
+    private const val MUSIC_VIDEO_TYPE_PODCAST_EPISODE = "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+    private const val PAGE_TYPE_PODCAST_SHOW = "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"
 
     /**
      * The other half of YouTube's own Song/Video pair for [videoId], when the
@@ -1513,11 +1689,36 @@ object InnertubeParser {
     fun parseUserPlaylists(root: JsonElement): List<UserPlaylist> =
         parseUserPlaylists(parseLibraryItems(root))
 
-    fun parseUserPlaylists(items: List<ShelfItem>): List<UserPlaylist> =
-        items.mapNotNull { item ->
+    fun parseUserPlaylists(items: List<ShelfItem>, ownerNames: Set<String> = emptySet()): List<UserPlaylist> {
+        val normalizedOwners = ownerNames
+            .mapNotNull { it.trim().lowercase().takeIf(String::isNotEmpty) }
+            .toSet()
+        return items.mapNotNull { item ->
             val browseId = item.browseId ?: return@mapNotNull null
             if (!browseId.startsWith("VL")) return@mapNotNull null
             if (NOT_EDITABLE.any { browseId.startsWith("VL$it") }) return@mapNotNull null
+            val subtitleParts = item.subtitle
+                .split('•', '·')
+                .map(String::trim)
+                .filter(String::isNotEmpty)
+            if (subtitleParts.any {
+                    it.equals("Auto playlist", ignoreCase = true) ||
+                        it.startsWith("Auto playlist", ignoreCase = true)
+                }
+            ) {
+                return@mapNotNull null
+            }
+            if (normalizedOwners.isNotEmpty()) {
+                val ownerCandidates = subtitleParts.filterNot { part ->
+                    part.equals("Playlist", ignoreCase = true) ||
+                        PLAYLIST_COUNT_PART.matches(part)
+                }
+                if (ownerCandidates.isNotEmpty() &&
+                    ownerCandidates.none { it.lowercase() in normalizedOwners }
+                ) {
+                    return@mapNotNull null
+                }
+            }
             UserPlaylist(
                 playlistId = browseId.removePrefix("VL"),
                 title = item.title,
@@ -1525,12 +1726,6 @@ object InnertubeParser {
                 thumbnailUrl = item.thumbnailUrl,
             )
         }
-
-    /** Watch metadata is authoritative even when YouTube supplies a square crop. */
-    private fun JsonObject.watchVideoFlag(): Boolean? = when (findString("musicVideoType")) {
-        "MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_UGC" -> true
-        "MUSIC_VIDEO_TYPE_ATV" -> false
-        else -> null
     }
 
     private fun parseTwoRowItem(renderer: JsonObject?, allowVideos: Boolean = false, videoShelf: Boolean = false): ShelfItem? {
@@ -1550,12 +1745,14 @@ object InnertubeParser {
             .o("thumbnail").a("thumbnails")
         val subtitle = renderer.o("subtitle").runs()
         // A card with no browse target is a playable track, not an album,
-        // playlist or artist; widescreen art on one of those means it's a
-        // music-video upload rather than the catalogue track, which the
-        // player can now show — same test as parseResponsiveListItem's.
-        val isVideo = resolvedBrowseId == null && videoId != null &&
-            (renderer.watchVideoFlag() ?: (videoShelf || thumbnails.isNotSquare() ||
-                renderer.s("aspectRatio")?.contains("16_9") == true))
+        // playlist or artist. YouTube's own video type wins over art here,
+        // because a music video's thumbnail is not always widescreen; the
+        // card's aspect ratio and the art are fallbacks for older responses
+        // that do not state a type.
+        val videoType = renderer.musicVideoType().asVideoOrNull()
+        val widescreen = videoShelf || thumbnails.isNotSquare() ||
+            renderer.s("aspectRatio")?.contains("16_9") == true
+        val isVideo = resolvedBrowseId == null && videoId != null && (videoType ?: widescreen)
 
         // An album/playlist billed as a video chart/compilation — "N videos"
         // in the subtitle, or "video" in the card's own title (e.g. "Daily
@@ -1602,7 +1799,9 @@ object InnertubeParser {
      * song joins it by being liked), `SE` is Episodes for Later, `RD` is a
      * generated radio mix, and `OLAK`/`MPRE` are albums wearing a playlist id.
      */
-    private val NOT_EDITABLE = listOf("LM", "SE", "RD", "OLAK", "MPRE")
+    private val NOT_EDITABLE = listOf("LM", "SE", "SS", "RD", "OLAK", "MPRE")
+    private val PLAYLIST_COUNT_PART =
+        Regex("""^\d[\d,.\s]*\s*(tracks?|songs?|videos?|episodes?|views?)$""", RegexOption.IGNORE_CASE)
 
     /** YouTube nests this badge differently across search, album and queue renderers. */
     private fun JsonElement?.hasExplicitBadge(): Boolean? =
@@ -1669,6 +1868,23 @@ private fun JsonElement?.findString(key: String): String? = when (this) {
             ?: values.firstNotNullOfOrNull { it.findString(key) }
     }
     is JsonArray -> firstNotNullOfOrNull { it.findString(key) }
+    else -> null
+}
+
+private fun JsonObject.isPrivateUpload(): Boolean =
+    containsKeyDeep("musicDeletePrivatelyOwnedEntityCommand") ||
+        findStringDeep("musicVideoType")?.contains("PRIVATELY_OWNED", ignoreCase = true) == true
+
+private fun JsonElement.containsKeyDeep(target: String): Boolean = when (this) {
+    is JsonObject -> containsKey(target) || values.any { it.containsKeyDeep(target) }
+    is JsonArray -> any { it.containsKeyDeep(target) }
+    else -> false
+}
+
+private fun JsonElement.findStringDeep(target: String): String? = when (this) {
+    is JsonObject -> (this[target] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?: values.firstNotNullOfOrNull { it.findStringDeep(target) }
+    is JsonArray -> firstNotNullOfOrNull { it.findStringDeep(target) }
     else -> null
 }
 

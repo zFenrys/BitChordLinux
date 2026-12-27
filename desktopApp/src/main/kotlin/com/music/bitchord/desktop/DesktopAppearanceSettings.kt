@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 internal enum class DesktopBlurArea(val title: String, val description: String, val preferenceKey: String) {
     SIDE_PANELS(
         "Lyrics, Queue & Details panels",
-        "The frosted right-hand panels on Home",
+        "The floating Lyrics, Queue and Details panels",
         "blur_side_panels",
     ),
     QUICK_SEARCH(
@@ -76,10 +76,32 @@ internal fun effectiveDesktopBlur(
     reduceDynamicBlur: Boolean,
     selected: Boolean = true,
     profile: DesktopPerformanceProfile = DesktopPerformanceProfile.FULL,
+    powerSavingActive: Boolean = false,
 ): Boolean {
     // The UI now exposes one global setting: old per-area preferences and graphics profiles
     // must not silently disable blur after those controls have been removed.
-    return !reduceDynamicBlur
+    // OS power saving always forces reduced blur regardless of the Reduce Blur toggle.
+    return !reduceDynamicBlur && !powerSavingActive
+}
+
+internal fun resolveInitialLiquidGlass(prefs: DesktopPersistence): Boolean {
+    if (!prefs.boolean(DesktopAppearanceSettings.KEY_LIQUID_GLASS_MIGRATED_1_10_5, false)) {
+        prefs.saveBoolean(DesktopAppearanceSettings.KEY_LIQUID_GLASS, false)
+        prefs.saveBoolean(DesktopAppearanceSettings.KEY_LIQUID_GLASS_MIGRATED_1_10_5, true)
+        return false
+    }
+    return prefs.boolean(DesktopAppearanceSettings.KEY_LIQUID_GLASS, false)
+}
+
+internal fun resolveInitialSidebarGlow(prefs: DesktopPersistence): Boolean {
+    if (!prefs.boolean(DesktopAppearanceSettings.KEY_SIDEBAR_GLOW_MIGRATED_1_10_5, false)) {
+        val blurWasDisabled = prefs.boolean(DesktopAppearanceSettings.KEY_REDUCE_DYNAMIC_BLUR, false)
+        val defaultSidebarGlow = !blurWasDisabled
+        prefs.saveBoolean(DesktopAppearanceSettings.KEY_SIDEBAR_GLOW, defaultSidebarGlow)
+        prefs.saveBoolean(DesktopAppearanceSettings.KEY_SIDEBAR_GLOW_MIGRATED_1_10_5, true)
+        return defaultSidebarGlow
+    }
+    return prefs.boolean(DesktopAppearanceSettings.KEY_SIDEBAR_GLOW, true)
 }
 
 /**
@@ -100,6 +122,9 @@ internal object DesktopAppearanceSettings {
     private val _disposeWindowInTray = flag(KEY_DISPOSE_WINDOW_IN_TRAY, false)
     private val _poTokenSubprocess = flag(KEY_POTOKEN_SUBPROCESS, false)
     private val _disableBlendEffects = flag(KEY_DISABLE_BLEND_EFFECTS, false)
+    private val _liquidGlass = MutableStateFlow(resolveInitialLiquidGlass(DesktopPersistence()))
+    private val _sidebarGlow = MutableStateFlow(resolveInitialSidebarGlow(DesktopPersistence()))
+    private val _useOldFullscreenControls = flag(KEY_USE_OLD_FULLSCREEN_CONTROLS, false)
     private val _blurPreferences = DesktopBlurArea.entries.associateWith { flag(it.preferenceKey, true) }
     private val _performanceProfile = MutableStateFlow(
         runCatching {
@@ -109,8 +134,18 @@ internal object DesktopAppearanceSettings {
     // Mica-style navigation is lightweight wallpaper tinting, independent of blur.
     private val _micaSidebar = flag(KEY_MICA_SIDEBAR, DesktopSidebarMica.isSupported)
     private val _hideVolumeBar = flag(KEY_HIDE_VOLUME_BAR, false)
+    private val _showQueueHistory = flag(KEY_SHOW_QUEUE_HISTORY, false)
+    private val _disableArtistVideo = flag(KEY_DISABLE_ARTIST_VIDEO, false)
+    private val _hideLyricsPreview = flag(KEY_HIDE_LYRICS_PREVIEW, false)
+    private val _showTotalDuration = flag(KEY_SHOW_TOTAL_DURATION, false)
+    private val _disableSpotifyCanvas = flag(KEY_DISABLE_SPOTIFY_CANVAS, false)
+    private val _useSystemTitleBar = flag(KEY_USE_SYSTEM_TITLE_BAR, false)
     // New floating bottom player is the default. The original top player is opt-in.
     private val _enableOldTopMusicPlayerStyle = flag(KEY_ENABLE_OLD_TOP_MUSIC_PLAYER_STYLE, false)
+    // Fork: the same original player bar, docked at the bottom instead of the top.
+    private val _enableAlternateBottomPlayerStyle = flag(KEY_ENABLE_ALTERNATE_BOTTOM_PLAYER_STYLE, false)
+    // Fork: Santa cap on the sidebar logo during the holiday season; on by default.
+    private val _showSantaCap = flag(KEY_SHOW_SANTA_CAP, true)
     // v1.8 Explore cards remain the default; the classic v1.7 sleeve can be opted into.
     private val _useOldExploreCards = flag(KEY_USE_OLD_EXPLORE_CARDS, false)
 
@@ -135,19 +170,37 @@ internal object DesktopAppearanceSettings {
     /** Shows player icons, text and dark menus in plain white instead of tinting them with the artwork. */
     val disableBlendEffects: StateFlow<Boolean> = _disableBlendEffects
 
+    /** Uses refractive Liquid Glass shaders for floating surfaces. */
+    val liquidGlass: StateFlow<Boolean> = _liquidGlass
+
+    /** Enables subtle ambient color bleed along the sidebar. */
+    val sidebarGlow: StateFlow<Boolean> = _sidebarGlow
+
+    /** Restores the previous corner button layout in the fullscreen player. */
+    val useOldFullscreenControls: StateFlow<Boolean> = _useOldFullscreenControls
+
     /** Performance profile for graphics rendering. */
     val performanceProfile: StateFlow<DesktopPerformanceProfile> = _performanceProfile
 
     /** Individual preferences, observed live by the components that draw the glass. */
     fun blurPreference(area: DesktopBlurArea): StateFlow<Boolean> = requireNotNull(_blurPreferences[area])
 
-    /** Includes the master override, so no caller can accidentally ignore Reduce dynamic blur. */
+    /** True when blur is effectively reduced either by the user toggle or OS power saving. */
+    @Composable
+    fun isBlurReduced(): Boolean {
+        val reduced by reduceDynamicBlur.collectAsState()
+        val powerSaving by DesktopPowerSaving.active.collectAsState()
+        return reduced || powerSaving
+    }
+
+    /** Includes the master override and OS power saving, so no caller can ignore either. */
     @Composable
     fun blurEnabled(area: DesktopBlurArea): Boolean {
         val reduced by reduceDynamicBlur.collectAsState()
+        val powerSaving by DesktopPowerSaving.active.collectAsState()
         val selected by blurPreference(area).collectAsState()
         val profile by performanceProfile.collectAsState()
-        return effectiveDesktopBlur(reduced, selected, profile)
+        return effectiveDesktopBlur(reduced, selected, profile, powerSaving)
     }
 
     /** Windows 11 wallpaper-tinted, opaque navigation material. */
@@ -156,8 +209,31 @@ internal object DesktopAppearanceSettings {
     /** Removes the volume slider from the main player. */
     val hideVolumeBar: StateFlow<Boolean> = _hideVolumeBar
 
+    /** Shows up to 25 previously played songs above Now Playing in the queue. */
+    val showQueueHistory: StateFlow<Boolean> = _showQueueHistory
+
+    val disableArtistVideo: StateFlow<Boolean> = _disableArtistVideo
+
+    /** Hides the lyrics preview strip on the main player screen. */
+    val hideLyricsPreview: StateFlow<Boolean> = _hideLyricsPreview
+
+    /** Shows total track duration instead of remaining time on the player scrubber. */
+    val showTotalDuration: StateFlow<Boolean> = _showTotalDuration
+
+    /** Disables Spotify Canvas lookups and playback across the player and details panel. */
+    val disableSpotifyCanvas: StateFlow<Boolean> = _disableSpotifyCanvas
+
+    /** Uses the OS system title bar instead of the integrated window controls. */
+    val useSystemTitleBar: StateFlow<Boolean> = _useSystemTitleBar
+
     /** Restores the original desktop top player instead of the floating bottom dock. */
     val enableOldTopMusicPlayerStyle: StateFlow<Boolean> = _enableOldTopMusicPlayerStyle
+
+    /** Fork: original player bar at the bottom, replacing the floating dock. */
+    val enableAlternateBottomPlayerStyle: StateFlow<Boolean> = _enableAlternateBottomPlayerStyle
+
+    /** Fork: Santa cap on the sidebar logo in the holiday season. */
+    val showSantaCap: StateFlow<Boolean> = _showSantaCap
 
     /** Switches Explore category artwork between current and classic v1.7 cards. */
     val useOldExploreCards: StateFlow<Boolean> = _useOldExploreCards
@@ -182,6 +258,13 @@ internal object DesktopAppearanceSettings {
 
     fun setDisableBlendEffects(value: Boolean) = write(KEY_DISABLE_BLEND_EFFECTS, value, _disableBlendEffects)
 
+    fun setLiquidGlass(value: Boolean) = write(KEY_LIQUID_GLASS, value, _liquidGlass)
+
+    fun setSidebarGlow(value: Boolean) = write(KEY_SIDEBAR_GLOW, value, _sidebarGlow)
+
+    fun setUseOldFullscreenControls(value: Boolean) =
+        write(KEY_USE_OLD_FULLSCREEN_CONTROLS, value, _useOldFullscreenControls)
+
     fun setPerformanceProfile(profile: DesktopPerformanceProfile) {
         DesktopPersistence().saveString(KEY_PERFORMANCE_PROFILE, profile.name)
         _performanceProfile.value = profile
@@ -194,8 +277,29 @@ internal object DesktopAppearanceSettings {
 
     fun setHideVolumeBar(value: Boolean) = write(KEY_HIDE_VOLUME_BAR, value, _hideVolumeBar)
 
-    fun setEnableOldTopMusicPlayerStyle(value: Boolean) =
+    fun setShowQueueHistory(value: Boolean) = write(KEY_SHOW_QUEUE_HISTORY, value, _showQueueHistory)
+    fun setDisableArtistVideo(value: Boolean) = write(KEY_DISABLE_ARTIST_VIDEO, value, _disableArtistVideo)
+
+    fun setHideLyricsPreview(value: Boolean) = write(KEY_HIDE_LYRICS_PREVIEW, value, _hideLyricsPreview)
+
+    fun setShowTotalDuration(value: Boolean) = write(KEY_SHOW_TOTAL_DURATION, value, _showTotalDuration)
+
+    fun setDisableSpotifyCanvas(value: Boolean) = write(KEY_DISABLE_SPOTIFY_CANVAS, value, _disableSpotifyCanvas)
+
+    fun setUseSystemTitleBar(value: Boolean) = write(KEY_USE_SYSTEM_TITLE_BAR, value, _useSystemTitleBar)
+
+    fun setEnableOldTopMusicPlayerStyle(value: Boolean) {
+        // Top and alternate-bottom are the same bar in two places: never both.
+        if (value) write(KEY_ENABLE_ALTERNATE_BOTTOM_PLAYER_STYLE, false, _enableAlternateBottomPlayerStyle)
         write(KEY_ENABLE_OLD_TOP_MUSIC_PLAYER_STYLE, value, _enableOldTopMusicPlayerStyle)
+    }
+
+    fun setEnableAlternateBottomPlayerStyle(value: Boolean) {
+        if (value) write(KEY_ENABLE_OLD_TOP_MUSIC_PLAYER_STYLE, false, _enableOldTopMusicPlayerStyle)
+        write(KEY_ENABLE_ALTERNATE_BOTTOM_PLAYER_STYLE, value, _enableAlternateBottomPlayerStyle)
+    }
+
+    fun setShowSantaCap(value: Boolean) = write(KEY_SHOW_SANTA_CAP, value, _showSantaCap)
 
     fun setUseOldExploreCards(value: Boolean) =
         write(KEY_USE_OLD_EXPLORE_CARDS, value, _useOldExploreCards)
@@ -213,9 +317,22 @@ internal object DesktopAppearanceSettings {
     internal const val KEY_DISPOSE_WINDOW_IN_TRAY = "dispose_window_in_tray"
     internal const val KEY_POTOKEN_SUBPROCESS = "potoken_subprocess"
     internal const val KEY_DISABLE_BLEND_EFFECTS = "disable_blend_effects"
+    internal const val KEY_LIQUID_GLASS = "liquid_glass"
+    internal const val KEY_LIQUID_GLASS_MIGRATED_1_10_5 = "liquid_glass_migrated_1_10_5"
+    internal const val KEY_SIDEBAR_GLOW = "sidebar_glow"
+    internal const val KEY_SIDEBAR_GLOW_MIGRATED_1_10_5 = "sidebar_glow_migrated_1_10_5"
+    internal const val KEY_USE_OLD_FULLSCREEN_CONTROLS = "use_old_fullscreen_controls"
     internal const val KEY_PERFORMANCE_PROFILE = "performance_profile"
     internal const val KEY_MICA_SIDEBAR = "mica_sidebar"
     internal const val KEY_HIDE_VOLUME_BAR = "hide_volume_bar"
+    internal const val KEY_SHOW_QUEUE_HISTORY = "show_queue_history"
+    internal const val KEY_DISABLE_ARTIST_VIDEO = "disable_artist_video"
+    internal const val KEY_HIDE_LYRICS_PREVIEW = "hide_lyrics_preview"
+    internal const val KEY_SHOW_TOTAL_DURATION = "show_total_duration"
+    internal const val KEY_DISABLE_SPOTIFY_CANVAS = "disable_spotify_canvas"
+    internal const val KEY_USE_SYSTEM_TITLE_BAR = "use_system_title_bar"
     internal const val KEY_ENABLE_OLD_TOP_MUSIC_PLAYER_STYLE = "enable_old_top_music_player_style"
+    internal const val KEY_ENABLE_ALTERNATE_BOTTOM_PLAYER_STYLE = "enable_alternate_bottom_player_style"
+    internal const val KEY_SHOW_SANTA_CAP = "show_santa_cap"
     internal const val KEY_USE_OLD_EXPLORE_CARDS = "use_old_explore_cards"
 }

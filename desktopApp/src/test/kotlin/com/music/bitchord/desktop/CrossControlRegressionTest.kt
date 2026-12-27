@@ -54,7 +54,14 @@ class CrossControlRegressionTest {
         override fun setVolume(volume: Float) { actions += "volume:$volume"; state = state.copy(volume = volume) }
         override fun setRepeat(repeatMode: String) { actions += "repeat:$repeatMode"; state = state.copy(repeatMode = repeatMode) }
         override fun setShuffle(shuffle: Boolean) { actions += "shuffle:$shuffle"; state = state.copy(shuffle = shuffle) }
-        override fun loadQueue(tracks: List<ConnectTrack>, index: Int, positionMs: Long, play: Boolean, repeatMode: String?) {
+        override fun loadQueue(
+            tracks: List<ConnectTrack>,
+            index: Int,
+            positionMs: Long,
+            play: Boolean,
+            repeatMode: String?,
+            karaoke: com.music.bitchord.data.connect.ConnectKaraokeState?,
+        ) {
             actions += "loadQueue"
         }
         override fun updateUpcoming(tracks: List<ConnectTrack>) { actions += "updateUpcoming" }
@@ -67,6 +74,33 @@ class CrossControlRegressionTest {
     ) : DiagnosticCommandRunner {
         override suspend fun run(command: List<String>, timeoutMs: Long): CommandExecutionResult = handler(command)
         override fun commandExists(name: String): Boolean = name in existingCommands
+    }
+
+    @Test
+    fun remotePlaybackStateMapsToDesktopVideoClockState() {
+        val remote = PhoneRemotePlaybackState(
+            active = true,
+            deviceId = "phone-1",
+            deviceName = "Pixel",
+            track = ConnectTrack(videoId = "mv-1", title = "MV", artist = "Artist", durationMs = 200_000L, isVideo = true),
+            isPlaying = true,
+            isLoading = false,
+            buffering = true,
+            positionMs = 30_000L,
+            anchorMs = 1_000_000L,
+            durationMs = 200_000L,
+            volume = 0.7f,
+        )
+        val clock = remote.toVideoClockState(seeks = 3, nowMs = 1_005_000L, nowNanos = 42_000L)
+        assertEquals("mv-1", clock.song?.videoId)
+        assertTrue(clock.song?.isVideo == true)
+        assertTrue(clock.isPlaying)
+        assertTrue(clock.awaitingAudio)
+        assertEquals(30_000L, clock.positionMs)
+        assertEquals(200_000L, clock.durationMs)
+        assertEquals(0.7f, clock.volume)
+        assertEquals(3, clock.seeks)
+        assertEquals(42_000L, clock.positionSampledAtNanos)
     }
 
     @Test

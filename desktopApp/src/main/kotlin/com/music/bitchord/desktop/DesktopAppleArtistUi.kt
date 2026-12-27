@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -84,6 +83,29 @@ internal fun appleArtistWash(
     return Color(com.music.bitchord.ui.graphics.ColorUtils.HSLToColor(hsl))
 }
 
+/**
+ * Artwork-derived backdrop wash for album and playlist pages.
+ *
+ * Keeps [appleArtistWash]'s dark tinted ground in dark mode, and switches to a soft,
+ * high-lightness tint in light mode so the page blends with light chrome and keeps dark
+ * foreground ink legible.
+ */
+internal fun resolveCollectionBackdropWash(
+    argb: Int?,
+    isLightTheme: Boolean = DesktopTheme.isLight,
+    fallbackSurface: Color = DesktopBackground,
+): Color {
+    if (!isLightTheme) {
+        return appleArtistWash(argb, isLightTheme = false, fallbackSurface = fallbackSurface)
+    }
+    if (argb == null) return fallbackSurface
+    val hsl = FloatArray(3).also { com.music.bitchord.ui.graphics.ColorUtils.colorToHSL(argb, it) }
+    if (hsl[1] < 0.08f) return fallbackSurface
+    hsl[1] = hsl[1].coerceIn(0.16f, 0.34f)
+    hsl[2] = hsl[2].coerceIn(0.90f, 0.94f)
+    return Color(com.music.bitchord.ui.graphics.ColorUtils.HSLToColor(hsl))
+}
+
 @Composable
 private fun artistHeaderImage(url: String?): State<Result<ImageBitmap?>?> = produceState(null, url) {
     value = null
@@ -143,7 +165,8 @@ internal fun DesktopAppleArtistHeader(
                 }
             } else {
                 hero?.let { Image(it, null, Modifier.matchParentSize(), alignment = Alignment.TopCenter, contentScale = ContentScale.Crop) }
-                val video = art?.wideVideoUrl ?: art?.squareVideoUrl
+                val disableArtistVideo by DesktopAppearanceSettings.disableArtistVideo.collectAsState()
+                val video = if (disableArtistVideo) null else art?.wideVideoUrl ?: art?.squareVideoUrl
                 if (video != null) {
                     DesktopContinuedArtistMotionView(
                         url = video,
@@ -174,15 +197,36 @@ internal fun DesktopAppleArtistHeader(
                     1f to background.copy(alpha = 0.92f),
                 )))
             }
-            Box(Modifier.align(Alignment.TopEnd).padding(top = 11.dp, end = 12.dp)) {
+            val linuxImmersive = LocalDesktopLinuxImmersive.current
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .then(
+                        if (linuxImmersive.active) {
+                            Modifier
+                                .padding(
+                                    end = if (linuxImmersive.pageTrailingInset > 0.dp) {
+                                        linuxImmersive.pageTrailingInset
+                                    } else {
+                                        12.dp
+                                    },
+                                )
+                                .height(linuxImmersive.titleBarHeight)
+                        } else {
+                            Modifier.padding(top = 11.dp, end = 12.dp)
+                        },
+                    )
+                    .registerTitleBarInteractive("artist_more"),
+                contentAlignment = Alignment.Center,
+            ) {
                 DesktopAppleArtistButton(30, "More", onClick = { menu = true }) {
                     Icon(DesktopIcons.Actions.More, null, tint = Color.White, modifier = Modifier.size(20.dp))
                 }
                 DesktopDropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(modifier = Modifier.handCursor(), text = { Text(DesktopStrings["play", "Play"]) }, onClick = { menu = false; onPlay() })
-                    DropdownMenuItem(modifier = Modifier.handCursor(), text = { Text(DesktopStrings["shuffle", "Shuffle"]) }, onClick = { menu = false; onShuffle() })
+                    DesktopDropdownMenuItem(text = { Text(DesktopStrings["play", "Play"]) }, onClick = { menu = false; onPlay() })
+                    DesktopDropdownMenuItem(text = { Text(DesktopStrings["shuffle", "Shuffle"]) }, onClick = { menu = false; onShuffle() })
                     if (onToggleFavourite != null) {
-                        DropdownMenuItem(modifier = Modifier.handCursor(), text = { Text(if (favourite == true) DesktopStrings["d_remove_from_favourites", "Remove from Favourites"] else DesktopStrings["d_favourite", "Favourite"]) }, onClick = { menu = false; onToggleFavourite() })
+                        DesktopDropdownMenuItem(text = { Text(if (favourite == true) DesktopStrings["d_remove_from_favourites", "Remove from Favourites"] else DesktopStrings["d_favourite", "Favourite"]) }, onClick = { menu = false; onToggleFavourite() })
                     }
                 }
             }
@@ -192,10 +236,16 @@ internal fun DesktopAppleArtistHeader(
             ) {
                 val mark = logo
                 val logoMissing = art?.logoUrl == null || logoResult?.isFailure == true
-                val signature by produceState<Result<ImageBitmap?>?>(null, name, logoMissing) {
-                    value = if (logoMissing) Result.success(DesktopArtistSignatures.signatureFor(name)) else null
+                val signature by produceState<ResolvedSignature?>(
+                    initialValue = if (logoMissing) DesktopArtistSignatures.cached(name) else null,
+                    key1 = name,
+                    key2 = logoMissing,
+                ) {
+                    if (logoMissing && value == null) {
+                        value = DesktopArtistSignatures.resolveFor(name)
+                    }
                 }
-                val ink = signature?.getOrNull()
+                val ink = signature?.bitmap
                 if (mark != null) {
                     val aspect = mark.width.toFloat() / mark.height
                     val width = minOf(headerWidth * 0.45f, 282.dp, 94.dp * aspect)
@@ -205,7 +255,7 @@ internal fun DesktopAppleArtistHeader(
                     val width = minOf(headerWidth * 0.5f, 320.dp, 110.dp * aspect)
                     Image(ink, name, Modifier.width(width).height(width / aspect), contentScale = ContentScale.Fit,
                         colorFilter = ColorFilter.tint(Color.White, BlendMode.SrcIn))
-                } else if (logoMissing && signature != null) {
+                } else if (logoMissing) {
                     Text(canonicalAppleArtistName(name), fontSize = 44.sp, fontWeight = FontWeight.Bold, color = Color.White, textAlign = TextAlign.Center, maxLines = 2)
                 } else {
                     Spacer(Modifier.height(94.dp))
@@ -559,10 +609,15 @@ internal fun DesktopAppleShelf(
  */
 @Composable
 internal fun DesktopArtistSignature(name: String) {
-    val signature by produceState<ImageBitmap?>(null, name) {
-        value = DesktopArtistSignatures.signatureFor(name)
+    val enabled by DesktopSignatureSettings.enabled.collectAsState()
+    if (!enabled) return
+    val signature by produceState<ResolvedSignature?>(
+        initialValue = DesktopArtistSignatures.cached(name),
+        key1 = name,
+    ) {
+        if (value == null) value = DesktopArtistSignatures.resolveFor(name)
     }
-    val ink = signature ?: return
+    val ink = signature?.bitmap ?: return
     if (ink.width <= 0 || ink.height <= 0) return
     val aspect = ink.width.toFloat() / ink.height
     val width = minOf(300.dp, 96.dp * aspect)

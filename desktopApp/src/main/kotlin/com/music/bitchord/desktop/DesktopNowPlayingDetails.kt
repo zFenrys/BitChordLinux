@@ -6,6 +6,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import com.music.bitchord.ui.components.ArtworkHoverMode
 import com.music.bitchord.desktop.icons.DesktopIcons
+import com.music.bitchord.ui.screens.desktopSmoothWheelScroll
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -108,6 +109,7 @@ internal fun DesktopNowPlayingDetailsPanel(
     // Spotify Canvas is opt-in through the existing account session and the existing
     // Animated Canvas setting. Reuse the main player's Spotify hit when available.
     val animatedCanvas by DesktopPlayerSettings.animatedCanvas.collectAsState()
+    val disableSpotifyCanvas by DesktopAppearanceSettings.disableSpotifyCanvas.collectAsState()
     val spotifyCookie by DesktopSpotifyToken.cookieState.collectAsState()
     var spotifyCanvas by remember(song.videoId, song.title, song.artist) {
         mutableStateOf<DesktopCanvasArtwork?>(null)
@@ -116,8 +118,8 @@ internal fun DesktopNowPlayingDetailsPanel(
     // fallback; the details panel does not need to expose lookup diagnostics to listeners.
     // Keep albumName out of the primary effect keys so late album metadata arrival does not
     // cancel an in-flight cold token harvest or flash away an already resolved Canvas.
-    LaunchedEffect(song.videoId, song.title, song.artist, animatedCanvas, spotifyCookie) {
-        if (!animatedCanvas || spotifyCookie.isBlank()) {
+    LaunchedEffect(song.videoId, song.title, song.artist, animatedCanvas, disableSpotifyCanvas, spotifyCookie) {
+        if (!animatedCanvas || disableSpotifyCanvas || spotifyCookie.isBlank()) {
             spotifyCanvas = null
             return@LaunchedEffect
         }
@@ -129,8 +131,8 @@ internal fun DesktopNowPlayingDetailsPanel(
             null
         }
     }
-    LaunchedEffect(song.videoId, song.title, song.artist, song.albumName, animatedCanvas, spotifyCookie) {
-        if (!animatedCanvas || spotifyCookie.isBlank() || song.albumName.isNullOrBlank() || spotifyCanvas != null) {
+    LaunchedEffect(song.videoId, song.title, song.artist, song.albumName, animatedCanvas, disableSpotifyCanvas, spotifyCookie) {
+        if (!animatedCanvas || disableSpotifyCanvas || spotifyCookie.isBlank() || song.albumName.isNullOrBlank() || spotifyCanvas != null) {
             return@LaunchedEffect
         }
         val retryHit = try {
@@ -159,8 +161,11 @@ internal fun DesktopNowPlayingDetailsPanel(
     val showLike = signedIn && song.localUri == null
     val upcoming = queue.withIndex().filter { it.index > queueIndex }.take(2)
 
+    val detailsScrollState = rememberScrollState()
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        modifier.fillMaxSize()
+            .desktopSmoothWheelScroll(detailsScrollState)
+            .verticalScroll(detailsScrollState)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(13.dp),
     ) {

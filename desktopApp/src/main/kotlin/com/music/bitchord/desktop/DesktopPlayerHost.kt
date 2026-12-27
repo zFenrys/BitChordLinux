@@ -1,12 +1,19 @@
 package com.music.bitchord.desktop
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Shape
+import com.music.bitchord.desktop.backdrop.backdrops.layerBackdrop
+import com.music.bitchord.desktop.backdrop.backdrops.rememberLayerBackdrop
+import com.music.bitchord.desktop.backdrop.isRuntimeShaderSupported
 import com.music.bitchord.data.canvas.CanvasArtwork
+import com.music.bitchord.data.connect.ConnectKaraokeState
+import com.music.bitchord.data.connect.ConnectProtocol
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricsSource
 import com.music.bitchord.data.lyrics.LyricsTranslation
@@ -21,6 +28,9 @@ import com.music.bitchord.ui.player.AudioOutputDevice
 import com.music.bitchord.ui.player.AudioOutputKind
 import com.music.bitchord.ui.player.BluetoothForm
 import com.music.bitchord.ui.player.CanvasVideoSpec
+import com.music.bitchord.ui.player.KaraokeMix
+import com.music.bitchord.ui.player.KaraokeStatus
+import com.music.bitchord.ui.player.KaraokeStem
 import com.music.bitchord.ui.player.LyricsRomanizationResult
 import com.music.bitchord.ui.player.LyricsTranslationResult
 import com.music.bitchord.ui.player.MAX_LYRICS_OFFSET_MS
@@ -41,6 +51,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
@@ -60,8 +71,35 @@ internal object DesktopPlayerHost : PlayerHost {
 
     override val settings: DesktopPlayerSettings = DesktopPlayerSettings
     override val mobileTextChrome: Boolean = true
+    override val appleLiquidGlassPlayerChrome: Boolean = true
+
+    @Composable
+    override fun appleLiquidGlassPlayerChromeEnabled(): Boolean =
+        !DesktopAppearanceSettings.useOldFullscreenControls.collectAsState().value
     override val desktopOutputLabels: Boolean = true
     override val automixDetailMaxLines: Int = 5
+
+    @Composable
+    override fun ProvidePlayerGlassBackdrop(
+        content: @Composable (captureModifier: Modifier) -> Unit,
+    ) {
+        val allowBlur = DesktopAppearanceSettings.blurEnabled(DesktopBlurArea.APP_CHROME)
+        val liquidGlassEnabled by DesktopAppearanceSettings.liquidGlass.collectAsState()
+        if (allowBlur && liquidGlassEnabled && isRuntimeShaderSupported()) {
+            val backdrop = rememberLayerBackdrop()
+            CompositionLocalProvider(LocalDesktopBackdrop provides backdrop) {
+                content(Modifier.layerBackdrop(backdrop))
+            }
+        } else {
+            CompositionLocalProvider(LocalDesktopBackdrop provides null) {
+                content(Modifier)
+            }
+        }
+    }
+
+    @Composable
+    override fun playerLiquidGlassModifier(shape: Shape): Modifier =
+        Modifier.desktopApplePlayerLiquidGlass(shape)
 
     var autoMixVisual: StateFlow<DesktopAutoMixVisualSample?> = MutableStateFlow(null)
     val autoMixCanvasFrame = MutableStateFlow<AutoMixCanvasFrame?>(null)
@@ -286,8 +324,11 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
     override val audioQualityWifi = MutableStateFlow(AudioQuality.LOSSLESS)
     override val canvasOverCellular = MutableStateFlow(true)
     override val fullBleedArtwork = MutableStateFlow(false)
+    override val showTotalDuration = DesktopAppearanceSettings.showTotalDuration
     override val hideSongStatus = MutableStateFlow(false)
+    override val hideLyricsPreview = DesktopAppearanceSettings.hideLyricsPreview
     override val hideVolumeBar = DesktopAppearanceSettings.hideVolumeBar
+    override val showQueueHistory = DesktopAppearanceSettings.showQueueHistory
     override val lastPlayerScreen = MutableStateFlow(
         runCatching { LastPlayerScreen.valueOf(persistence.string(KEY_LAST_SCREEN, "MAIN")) }
             .getOrDefault(LastPlayerScreen.MAIN),
@@ -304,6 +345,7 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
     // A desktop is never on a metered link as far as this app can tell.
     override val meteredConnection = MutableStateFlow<Boolean?>(false)
     override val preferUsbDac = MutableStateFlow(false)
+    override val disableSpotifyCanvas = DesktopAppearanceSettings.disableSpotifyCanvas
     override val prioritizeSpotifyCanvas = MutableStateFlow(false)
     override val reduceAnimation = DesktopAppearanceSettings.reduceAnimation
     override val reduceDynamicBlur = DesktopAppearanceSettings.reduceDynamicBlur
@@ -325,6 +367,49 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
     override val syncedLyrics = MutableStateFlow(true)
     override val translationLanguage: StateFlow<String> = DesktopTranslationSetting.language
     override val versionAlignmentInProgress = MutableStateFlow(false)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val localKaraokeFeature = MutableStateFlow(persistence.boolean(KEY_KARAOKE_FEATURE, true))
+    val localKaraokeEnabled = MutableStateFlow(false)
+    val localKaraokeMix = MutableStateFlow(
+        KaraokeMix(
+            vocals = persistence.float(KEY_KARAOKE_VOCALS, 0.2f).coerceIn(0f, 1f),
+            drums = persistence.float(KEY_KARAOKE_DRUMS, 1f).coerceIn(0f, 1f),
+            bass = persistence.float(KEY_KARAOKE_BASS, 1f).coerceIn(0f, 1f),
+            other = persistence.float(KEY_KARAOKE_OTHER, 1f).coerceIn(0f, 1f),
+        ),
+    )
+    val localKaraokeStatus = MutableStateFlow(KaraokeStatus.Off)
+
+    override val karaokeFeature: StateFlow<Boolean> = combine(
+        PhoneConnectController.remote,
+        localKaraokeFeature,
+    ) { remote, local ->
+        if (remote.active) local || remote.karaoke != null else local
+    }.stateIn(scope, SharingStarted.Eagerly, localKaraokeFeature.value)
+
+    override val karaokeEnabled: StateFlow<Boolean> = combine(
+        PhoneConnectController.remote,
+        localKaraokeEnabled,
+    ) { remote, local ->
+        if (remote.active) remote.karaoke?.enabled ?: false else local
+    }.stateIn(scope, SharingStarted.Eagerly, localKaraokeEnabled.value)
+
+    override val karaokeMix: StateFlow<KaraokeMix> = combine(
+        PhoneConnectController.remote,
+        localKaraokeMix,
+    ) { remote, local ->
+        if (remote.active) remote.karaoke?.toKaraokeMix() ?: local else local
+    }.stateIn(scope, SharingStarted.Eagerly, localKaraokeMix.value)
+
+    override val karaokeStatus: StateFlow<KaraokeStatus> = combine(
+        PhoneConnectController.remote,
+        localKaraokeStatus,
+    ) { remote, local ->
+        if (remote.active) remote.karaoke?.status?.toKaraokeStatus() ?: KaraokeStatus.Off else local
+    }.stateIn(scope, SharingStarted.Eagerly, localKaraokeStatus.value)
+
+    override val karaokeUnsupported = MutableStateFlow(false)
 
     override fun setLastPlayerScreen(value: LastPlayerScreen) {
         lastPlayerScreen.value = value
@@ -337,9 +422,111 @@ internal object DesktopPlayerSettings : PlayerSettingsSource {
         persistence.saveInt(KEY_LYRICS_OFFSET, clamped)
     }
 
+    override fun setKaraokeEnabled(on: Boolean) {
+        if (PhoneConnectController.remote.value.active) {
+            if (on) {
+                if (!localKaraokeFeature.value) {
+                    DesktopPlayerHost.showMessage("Enable Karaoke Mode in Desktop Settings first")
+                    return
+                }
+                if (PhoneConnectController.remote.value.karaoke?.featureEnabled == false) {
+                    val phoneName = PhoneConnectController.remote.value.deviceName
+                        ?.takeIf { it.isNotBlank() } ?: "your phone"
+                    DesktopPlayerHost.showMessage("Enable Karaoke Mode in Settings on $phoneName first")
+                    return
+                }
+            }
+            PhoneConnectController.setKaraokeEnabled(on)
+            return
+        }
+        localKaraokeEnabled.value = on && localKaraokeFeature.value
+        if (!localKaraokeEnabled.value) localKaraokeStatus.value = KaraokeStatus.Off
+    }
+
+    override fun setKaraokeLevel(stem: KaraokeStem, value: Float) {
+        if (PhoneConnectController.remote.value.active) {
+            PhoneConnectController.setKaraokeLevel(stem, value)
+            return
+        }
+        setLocalKaraokeLevel(stem, value)
+    }
+
+    private fun setLocalKaraokeLevel(stem: KaraokeStem, value: Float) {
+        val clamped = value.coerceIn(0f, 1f)
+        localKaraokeMix.value = localKaraokeMix.value.with(stem, clamped)
+        val key = when (stem) {
+            KaraokeStem.Vocals -> KEY_KARAOKE_VOCALS
+            KaraokeStem.Drums -> KEY_KARAOKE_DRUMS
+            KaraokeStem.Bass -> KEY_KARAOKE_BASS
+            KaraokeStem.Other -> KEY_KARAOKE_OTHER
+        }
+        persistence.saveFloat(key, clamped)
+    }
+
+    fun applyLocalKaraoke(state: ConnectKaraokeState) {
+        val clean = state.sanitized()
+        setLocalKaraokeLevel(KaraokeStem.Vocals, clean.vocals)
+        setLocalKaraokeLevel(KaraokeStem.Drums, clean.drums)
+        setLocalKaraokeLevel(KaraokeStem.Bass, clean.bass)
+        setLocalKaraokeLevel(KaraokeStem.Other, clean.other)
+        localKaraokeEnabled.value = clean.enabled && localKaraokeFeature.value
+        if (!localKaraokeEnabled.value) localKaraokeStatus.value = KaraokeStatus.Off
+    }
+
+    fun snapshotLocalKaraoke(): ConnectKaraokeState {
+        val mix = localKaraokeMix.value
+        return ConnectKaraokeState(
+            enabled = localKaraokeEnabled.value,
+            vocals = mix.vocals,
+            drums = mix.drums,
+            bass = mix.bass,
+            other = mix.other,
+            status = localKaraokeStatus.value.toWireStatus(),
+            featureEnabled = localKaraokeFeature.value,
+        )
+    }
+
+    fun setKaraokeFeature(on: Boolean) {
+        localKaraokeFeature.value = on
+        persistence.saveBoolean(KEY_KARAOKE_FEATURE, on)
+        if (!on) {
+            localKaraokeEnabled.value = false
+            localKaraokeStatus.value = KaraokeStatus.Off
+        }
+        DesktopConnectHost.onPlaybackChanged()
+    }
+
     private const val KEY_LAST_SCREEN = "last_player_screen"
     private const val KEY_LYRICS_OFFSET = "lyrics_offset_ms"
+    private const val KEY_KARAOKE_FEATURE = "karaoke_feature"
+    private const val KEY_KARAOKE_VOCALS = "karaoke_vocals"
+    private const val KEY_KARAOKE_DRUMS = "karaoke_drums"
+    private const val KEY_KARAOKE_BASS = "karaoke_bass"
+    private const val KEY_KARAOKE_OTHER = "karaoke_other"
 }
+
+internal fun KaraokeStatus.toWireStatus(): String = when (this) {
+    KaraokeStatus.Off -> ConnectProtocol.KARAOKE_OFF
+    KaraokeStatus.Preparing -> ConnectProtocol.KARAOKE_PREPARING
+    KaraokeStatus.Singing -> ConnectProtocol.KARAOKE_SINGING
+    KaraokeStatus.NotOnThisOutput -> ConnectProtocol.KARAOKE_NOT_ON_THIS_OUTPUT
+    KaraokeStatus.Failed -> ConnectProtocol.KARAOKE_FAILED
+}
+
+internal fun String.toKaraokeStatus(): KaraokeStatus = when (trim().uppercase()) {
+    ConnectProtocol.KARAOKE_PREPARING -> KaraokeStatus.Preparing
+    ConnectProtocol.KARAOKE_SINGING -> KaraokeStatus.Singing
+    ConnectProtocol.KARAOKE_NOT_ON_THIS_OUTPUT -> KaraokeStatus.NotOnThisOutput
+    ConnectProtocol.KARAOKE_FAILED -> KaraokeStatus.Failed
+    else -> KaraokeStatus.Off
+}
+
+internal fun ConnectKaraokeState.toKaraokeMix(): KaraokeMix = KaraokeMix(
+    vocals = vocals.coerceIn(0f, 1f),
+    drums = drums.coerceIn(0f, 1f),
+    bass = bass.coerceIn(0f, 1f),
+    other = other.coerceIn(0f, 1f),
+)
 
 /**
  * Desktop endpoints do not expose Android's AudioDeviceInfo form factor. Use the
@@ -454,7 +641,8 @@ internal fun Song.withDesktopPlayerMetadata(metadata: Song?): Song {
     val links = metadata?.takeIf { it.videoId == videoId } ?: return this
     return copy(
         artistId = artistId ?: links.artistId,
-        artists = artists.ifEmpty { links.artists },
+        artists = if (artists.size >= links.artists.size) artists else links.artists,
+        artist = artist.ifBlank { links.artist },
         albumId = albumId ?: links.albumId,
         albumName = albumName ?: links.albumName,
         thumbnailUrl = thumbnailUrl?.takeIf { it.isNotBlank() } ?: links.thumbnailUrl,

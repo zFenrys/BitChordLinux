@@ -1,5 +1,6 @@
 package com.music.bitchord.data
 
+import com.music.bitchord.data.proxy.ProxyRouter
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
@@ -139,16 +140,31 @@ object Http {
         else addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
     }
 
-    val client: OkHttpClient = OkHttpClient.Builder()
-        .dns(preferIpv4Dns)
+    private val baseClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(YouTubeAddressFamily.dns)
+        .addInterceptor(YouTubeAddressFamily.connectGuard)
+        .proxySelector(ProxyRouter.selector)
+        .proxyAuthenticator(ProxyRouter.proxyAuthenticator)
+        .addInterceptor(ProxyRouter.failClosedInterceptor)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
         .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-        .addInterceptor(webDavInterceptor)
         .apply { if (USAGE_LOGGING_ENABLED) addNetworkInterceptor(usageInterceptor) }
+        .build()
+
+    /**
+     * Shared transport without ambient WebDAV credentials.
+     *
+     * Untrusted and third-party endpoints must use this client so a hostname
+     * match cannot leak the saved WebDAV Basic credential.
+     */
+    val transportClient: OkHttpClient = baseClient
+
+    val client: OkHttpClient = baseClient.newBuilder()
+        .addInterceptor(webDavInterceptor)
         .build()
 
     /**
@@ -170,4 +186,16 @@ object Http {
         })
         .connectionPool(ConnectionPool(16, 3, TimeUnit.MINUTES))
         .build()
+
+    private val connectionEvictor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "bitchord-http-evict").apply { isDaemon = true }
+    }
+
+    /** Closes pooled sockets so a proxy change takes effect immediately on subsequent calls. */
+    fun evictConnections() {
+        connectionEvictor.execute {
+            client.connectionPool.evictAll()
+            imageClient.connectionPool.evictAll()
+        }
+    }
 }

@@ -41,6 +41,7 @@ internal class DesktopRangeStream(
     private val requestTimeoutMs: Long = 6_000,
     private val networkRead: ((Long) -> Unit)? = null,
     private val prefetchNext: Boolean = false,
+    private val replacementProvider: (String) -> StreamResolver.StreamReplacement? = StreamResolver::replacementFor,
 ) {
     init { require(windowBytes >= 1 && (cache == null || windowBytes <= DesktopAudioCache.MAX_SPAN)) }
     @Volatile var unsupportedRange: Boolean = false
@@ -49,9 +50,13 @@ internal class DesktopRangeStream(
         private set
     var length: Long = -1L
         private set
-    private var position = 0L
-    private var window = ByteArray(0)
-    private var windowStart = -1L
+    @Volatile private var closed = false
+    @Volatile private var position = 0L
+    @Volatile private var activeUrl = url
+    @Volatile private var activeHeaders = headers
+    @Volatile private var swapped = false
+    @Volatile private var window = ByteArray(0)
+    @Volatile private var windowStart = -1L
     private var prefetchedStart = -1L
     private val bytesReceived = AtomicLong(0)
     private var prefetchFuture: CompletableFuture<RangeResponse?>? = null
@@ -68,22 +73,35 @@ internal class DesktopRangeStream(
         else DesktopAudioCache.identity("$cacheIdentity|$url|$windowBytes|" + headers.toSortedMap(String.CASE_INSENSITIVE_ORDER).entries.joinToString())
 
     fun position(): Long = position
-    fun seek(offset: Long) { position = offset.coerceAtLeast(0) }
+    fun seek(offset: Long) {
+        if (closed) return
+        position = offset.coerceAtLeast(0)
+    }
 
     fun read(into: ByteArray, count: Int): Int {
-        if (cancelled() || Thread.currentThread().isInterrupted) return -1
+        if (closed || cancelled() || Thread.currentThread().isInterrupted) return -1
         if (count <= 0) return 0
-        if (length >= 0 && position >= length) return -1
-        if (!holds(position) && !fetchWindowFor(position)) return -1
-        val offset = (position - windowStart).toInt()
-        val taken = minOf(count, into.size, window.size - offset)
+        val pos = position.coerceAtLeast(0L)
+        if (length >= 0 && pos >= length) return -1
+        if (!holds(pos) && !fetchWindowFor(pos)) return -1
+        val activeWindow = window
+        val start = windowStart
+        if (closed || start < 0L) return -1
+        val offsetLong = pos - start
+        if (offsetLong < 0L || offsetLong >= activeWindow.size) return -1
+        val offset = offsetLong.toInt()
+        val taken = minOf(count, into.size, activeWindow.size - offset)
         if (taken <= 0) return -1
-        System.arraycopy(window, offset, into, 0, taken)
-        position += taken
+        System.arraycopy(activeWindow, offset, into, 0, taken)
+        position = pos + taken
         return taken
     }
 
-    private fun holds(at: Long): Boolean = windowStart >= 0 && at >= windowStart && at < windowStart + window.size
+    private fun holds(at: Long): Boolean {
+        val start = windowStart
+        val activeWindow = window
+        return !closed && start >= 0 && at >= start && at < start + activeWindow.size
+    }
 
     private fun fetchWindowFor(at: Long): Boolean {
         val start = at - (at % windowBytes)
@@ -96,13 +114,14 @@ internal class DesktopRangeStream(
         DesktopPlaybackDiagnostics.cacheMiss.incrementAndGet()
         val end = start + windowBytes - 1
         if (cancelled() || Thread.currentThread().isInterrupted) return false
+        trySwapReplacement()
         val started = if (networkRead != null) System.nanoTime() else 0L
-        val response = try {
+        var response = try {
             consumePrefetchOrFetch(start, end)
         } finally {
             networkRead?.invoke(System.nanoTime() - started)
         } ?: return false
-        val status = response.statusCode
+        var status = response.statusCode
         if (status == 416) {
             val total = response.contentRange.orEmpty()
                 .removePrefix("bytes */").toLongOrNull()
@@ -111,8 +130,23 @@ internal class DesktopRangeStream(
                 return false
             }
         }
+        if (status in listOf(403, 404, 410)) {
+            StreamResolver.onPlaybackRefused(activeUrl, status)
+            if (trySwapReplacement()) {
+                val retryStarted = if (networkRead != null) System.nanoTime() else 0L
+                val retried = try {
+                    consumePrefetchOrFetch(start, end)
+                } finally {
+                    networkRead?.invoke(System.nanoTime() - retryStarted)
+                }
+                if (retried != null) {
+                    response = retried
+                    status = retried.statusCode
+                }
+            }
+        }
         if (status != 200 && status != 206) {
-            StreamResolver.onPlaybackRefused(url, status)
+            StreamResolver.onPlaybackRefused(activeUrl, status)
             failure = IOException("Audio range request returned HTTP $status")
             return false
         }
@@ -147,9 +181,23 @@ internal class DesktopRangeStream(
         return holds(at)
     }
 
+    private fun trySwapReplacement(): Boolean {
+        if (swapped) return false
+        val replacement = replacementProvider(activeUrl) ?: return false
+        if (replacement.url == activeUrl) return false
+        activeUrl = replacement.url
+        activeHeaders = replacement.headers
+        swapped = true
+        prefetchFuture?.cancel(true)
+        prefetchFuture = null
+        prefetchedStart = -1L
+        DesktopTrackLog.log("range stream swapped to pre-verified replacement URL")
+        return true
+    }
+
     private fun buildRangeRequest(start: Long, end: Long): Request {
-        val builder = Request.Builder().url(url)
-        headers.forEach { (name, value) -> runCatching { builder.header(name, value) } }
+        val builder = Request.Builder().url(activeUrl)
+        activeHeaders.forEach { (name, value) -> runCatching { builder.header(name, value) } }
         return builder.header("Range", "bytes=$start-$end")
             .header("Accept-Encoding", "identity")
             .get()
@@ -182,6 +230,7 @@ internal class DesktopRangeStream(
     }
 
     fun close() {
+        closed = true
         prefetchFuture?.cancel(true)
         prefetchFuture = null
         prefetchedStart = -1L
@@ -313,23 +362,38 @@ internal class DesktopWindowedAvio(
         val scratch = ByteArray(IO_BUFFER_BYTES)
         val read = object : Read_packet_Pointer_BytePointer_int() {
             override fun call(opaque: Pointer?, buffer: BytePointer?, size: Int): Int {
-                if (buffer == null) return AVERROR_EOF
-                val taken = source.read(scratch, minOf(size, scratch.size))
-                if (taken <= 0) return if (source.failure != null) AVERROR_IO else AVERROR_EOF
-                buffer.put(scratch, 0, taken)
-                return taken
+                if (buffer == null || size <= 0) return AVERROR_EOF
+                return try {
+                    val taken = source.read(scratch, minOf(size, scratch.size))
+                    if (taken <= 0) return if (source.failure != null) AVERROR_IO else AVERROR_EOF
+                    buffer.put(scratch, 0, taken)
+                    taken
+                } catch (_: Throwable) {
+                    // Never let a Java exception escape into FFmpeg C frames (fatal 0x20474343 on Windows).
+                    AVERROR_IO
+                }
             }
         }
         val seek = object : Seek_Pointer_long_int() {
             override fun call(opaque: Pointer?, offset: Long, whence: Int): Long {
-                if (whence == AVSEEK_SIZE) return source.length
-                val target = when (whence) {
-                    SEEK_CUR -> source.position() + offset
-                    SEEK_END -> source.length + offset
-                    else -> offset
+                return try {
+                    if (whence == AVSEEK_SIZE) return source.length
+                    val target = when (whence) {
+                        SEEK_CUR -> source.position() + offset
+                        SEEK_END -> {
+                            val total = source.length
+                            if (total < 0L) return AVERROR_IO.toLong()
+                            total + offset
+                        }
+                        else -> offset
+                    }
+                    if (target < 0L) return AVERROR_IO.toLong()
+                    source.seek(target)
+                    target
+                } catch (_: Throwable) {
+                    // Never let a Java exception escape into FFmpeg C frames (fatal 0x20474343 on Windows).
+                    AVERROR_IO.toLong()
                 }
-                source.seek(target)
-                return target
             }
         }
         val buffer = BytePointer(av_malloc(IO_BUFFER_BYTES.toLong()))

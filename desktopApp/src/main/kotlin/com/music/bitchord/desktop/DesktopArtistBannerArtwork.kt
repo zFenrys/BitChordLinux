@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
@@ -97,8 +98,10 @@ private data class ResolvedArtistLogo(
 internal fun DesktopAppleArtistHero(
     fallbackUrl: String?,
     appleUrl: String?,
-    fallbackPx: Int,
+    fallbackPx: Int?,
     modifier: Modifier,
+    fallbackAlignment: Alignment = Alignment.Center,
+    appleAlignment: Alignment = Alignment.Center,
 ) {
     val appleBitmap by produceState<ImageBitmap?>(
         initialValue = null,
@@ -108,12 +111,13 @@ internal fun DesktopAppleArtistHero(
             DesktopArtworkCache.load(appleUrl)
         }
     }
-    DesktopArtwork(fallbackUrl, modifier, px = fallbackPx)
+    DesktopArtwork(fallbackUrl, modifier, alignment = fallbackAlignment, px = fallbackPx)
     if (appleBitmap != null) {
         Image(
             painter = BitmapPainter(appleBitmap!!),
             contentDescription = null,
             contentScale = ContentScale.Crop,
+            alignment = appleAlignment,
             modifier = modifier,
         )
     }
@@ -147,14 +151,14 @@ internal fun DesktopAppleArtistLogo(
             value = ResolvedArtistLogo(bitmap = loaded, bounds = bounds, isSignature = false, settled = true)
             return@produceState
         }
-        val sig = if (artistName.isNotBlank()) DesktopArtistSignatures.signatureFor(artistName) else null
+        val cachedSig = if (artistName.isNotBlank()) DesktopArtistSignatures.cached(artistName) else null
+        if (cachedSig != null) {
+            value = ResolvedArtistLogo(bitmap = cachedSig.bitmap, bounds = cachedSig.bounds, isSignature = true, settled = true)
+            return@produceState
+        }
+        val sig = if (artistName.isNotBlank()) DesktopArtistSignatures.resolveFor(artistName) else null
         if (sig != null) {
-            val bounds = withContext(Dispatchers.Default) {
-                val pixels = IntArray(sig.width * sig.height)
-                sig.readPixels(pixels, 0, 0, sig.width, sig.height)
-                computeOpaqueBounds(pixels, sig.width, sig.height)
-            }
-            value = ResolvedArtistLogo(bitmap = sig, bounds = bounds, isSignature = true, settled = true)
+            value = ResolvedArtistLogo(bitmap = sig.bitmap, bounds = sig.bounds, isSignature = true, settled = true)
             return@produceState
         }
         value = ResolvedArtistLogo(settled = true)

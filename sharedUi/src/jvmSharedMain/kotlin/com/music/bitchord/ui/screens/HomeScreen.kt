@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import com.music.bitchord.ui.components.ShelfRow
 import androidx.compose.foundation.lazy.items
@@ -70,7 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.graphicsLayer
@@ -83,6 +84,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.bitchord.ui.icons.BitChordIcons
@@ -91,8 +93,12 @@ import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.HEADER_ART_PX
+import com.music.bitchord.data.model.HomeChip
+import com.music.bitchord.data.model.HomeLayout
+import com.music.bitchord.data.model.HomeSectionPref
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.ROW_ART_PX
+import com.music.bitchord.data.model.arrange
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.ShelfLayout
 import com.music.bitchord.data.model.Song
@@ -126,6 +132,24 @@ import com.music.bitchord.ui.components.recentlyPlayedSkeleton
 import com.music.bitchord.ui.components.heroCardWidth
 import com.music.bitchord.ui.components.thumbnailBorder
 import com.music.bitchord.ui.components.trackColumnWidth
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.clickable as foundationClickable
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.launch
+import com.music.bitchord.ui.components.CAP_BRIM_WIDTH
+import com.music.bitchord.ui.components.CAP_BRIM_X
+import com.music.bitchord.ui.components.CAP_BRIM_Y
+import com.music.bitchord.ui.components.CAP_UNITS_H
+import com.music.bitchord.ui.components.CAP_UNITS_W
+import com.music.bitchord.ui.components.SantaCap
+import com.music.bitchord.ui.components.Snowfall
+import com.music.bitchord.ui.components.isHolidaySeason
 import com.music.bitchord.ui.player.MeshGradientBackground
 import com.music.bitchord.ui.player.MeshPalette
 
@@ -135,6 +159,9 @@ val LocalDesktopCompactHeadings = staticCompositionLocalOf { false }
 /** True when a platform titlebar spacer already sits directly above desktop page content (e.g. Windows integrated caption). */
 val LocalDesktopIntegratedTitleBar = staticCompositionLocalOf { false }
 
+/** Top padding applied to desktop top-level page headings so they align vertically with sub-page headings on both Windows and Linux. */
+val LocalDesktopPageTitleTopPadding = staticCompositionLocalOf { 8.dp }
+
 /** Stable edge masking for desktop scrollable content. The mask is alpha-only, independent of the
  * foreground/background palette, and therefore looks correct in dark, light and Follow System.
  *
@@ -142,14 +169,16 @@ val LocalDesktopIntegratedTitleBar = staticCompositionLocalOf { false }
  * fades (there is more above). When both directions scroll, both edges fade. A non-scrollable
  * list gets no mask, so static content keeps full contrast.
  */
-fun Modifier.desktopTopScrollFade(state: LazyListState): Modifier =
+fun Modifier.desktopTopScrollFade(state: LazyListState, topFadeHeight: Dp = TOP_SCROLL_FADE_HEIGHT): Modifier =
     desktopSmoothWheelScroll(state).desktopVerticalScrollFadeWhen(
+        topFadeHeight = topFadeHeight,
         canScrollBackward = { state.canScrollBackward },
         canScrollForward = { state.canScrollForward },
     )
 
-fun Modifier.desktopTopScrollFade(state: LazyGridState): Modifier =
+fun Modifier.desktopTopScrollFade(state: LazyGridState, topFadeHeight: Dp = TOP_SCROLL_FADE_HEIGHT): Modifier =
     desktopSmoothWheelScroll(state).desktopVerticalScrollFadeWhen(
+        topFadeHeight = topFadeHeight,
         canScrollBackward = { state.canScrollBackward },
         canScrollForward = { state.canScrollForward },
     )
@@ -161,37 +190,66 @@ fun Modifier.desktopTopScrollFade(state: androidx.compose.foundation.ScrollState
         canScrollForward = { state.value < state.maxValue },
     )
 
+private val TOP_SCROLL_FADE_HEIGHT = 34.dp
+
 private fun Modifier.desktopVerticalScrollFadeWhen(
+    topFadeHeight: Dp = TOP_SCROLL_FADE_HEIGHT,
     canScrollBackward: () -> Boolean,
     canScrollForward: () -> Boolean,
-): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
+): Modifier = graphicsLayer {
+    compositingStrategy = if (canScrollBackward() || canScrollForward()) {
+        CompositingStrategy.Offscreen
+    } else {
+        CompositingStrategy.Auto
+    }
+}.drawWithCache {
+    // Limit masks in small scrolling panels so the bands can never cover the entire viewport.
+    // A zero top height turns the top band off without touching the bottom one.
+    val topPx = minOf(topFadeHeight.toPx(), size.height / 3f).coerceAtLeast(0f)
+    val bottomPx = minOf(54.dp.toPx(), size.height / 3f).coerceAtLeast(0f)
+    val topBrush = if (topPx > 0f) {
+        // A band tall enough to sit under a floating top bar eases in, so that rows are
+        // nearly gone behind the pills and title rather than half visible.
+        if (topFadeHeight > TOP_SCROLL_FADE_HEIGHT) {
+            Brush.verticalGradient(
+                0f to Color.Transparent,
+                0.45f to Color.Black.copy(alpha = 0.12f),
+                1f to Color.Black,
+                startY = 0f,
+                endY = topPx,
+            )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(Color.Transparent, Color.Black),
+                startY = 0f,
+                endY = topPx,
+            )
+        }
+    } else null
+    val bottomBrush = if (bottomPx > 0f) {
+        Brush.verticalGradient(
+            colors = listOf(Color.Black, Color.Transparent),
+            startY = size.height - bottomPx,
+            endY = size.height,
+        )
+    } else null
+    onDrawWithContent {
         drawContent()
-        // Limit masks in small scrolling panels so the bands can never cover the entire viewport.
-        val topPx = minOf(34.dp.toPx(), size.height / 3f).coerceAtLeast(0f)
-        val bottomPx = minOf(54.dp.toPx(), size.height / 3f).coerceAtLeast(0f)
-        if (topPx <= 0f || bottomPx <= 0f) return@drawWithContent
-        if (canScrollBackward()) {
+        if (bottomPx <= 0f) return@onDrawWithContent
+        if (topBrush != null && canScrollBackward()) {
             drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, Color.Black),
-                    startY = 0f,
-                    endY = topPx,
-                ),
+                brush = topBrush,
                 blendMode = BlendMode.DstIn,
             )
         }
-        if (canScrollForward()) {
+        if (bottomBrush != null && canScrollForward()) {
             drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.Black, Color.Transparent),
-                    startY = size.height - bottomPx,
-                    endY = size.height,
-                ),
+                brush = bottomBrush,
                 blendMode = BlendMode.DstIn,
             )
         }
     }
+}
 
 /** How far the Listen now heading and feed sit above the shared top inset. */
 private val HOME_TITLE_LIFT = 28.dp
@@ -260,8 +318,35 @@ fun HomeScreen(
     onMoodsShowAll: () -> Unit = {},
     /** Whether the Top Picks and mood artwork may animate — see [LocalArtworkMotion]. */
     artworkMotion: Boolean = true,
+    /**
+     * The listener's own order and visibility for Home's rows. An empty layout is
+     * the default: the feed's order, every row shown.
+     */
+    homeLayout: HomeLayout = HomeLayout.Default,
+    /** YouTube Music's category chips across the top of Home. */
+    chips: List<HomeChip> = emptyList(),
+    selectedChip: HomeChip? = null,
+    onChipSelect: ((HomeChip?) -> Unit)? = null,
+    /**
+     * Over the holidays the wordmark wears a Santa cap, and tapping it calls
+     * this (the caller plays something festive) while snow falls over Home.
+     * Null for no cap, whatever the date.
+     */
+    onSantaCapTap: (() -> Unit)? = null,
 ) {
+    // Read once: the season does not turn over while Home is on screen.
+    val holiday = remember { isHolidaySeason() }
+    // Each tap of the cap starts a fresh flurry.
+    var snowBurst by remember { mutableIntStateOf(0) }
+    val capTap: (() -> Unit)? = onSantaCapTap?.takeIf { holiday }?.let { tap ->
+        {
+            snowBurst++
+            tap()
+        }
+    }
     val recentsViewType by AppUi.host.homeRecentsViewType.collectAsStateWithLifecycle()
+    val speedDialOn by SpeedDialSetting.enabled.collectAsStateWithLifecycle()
+    val chipFeed = selectedChip != null
     val compactHeadings = LocalDesktopCompactHeadings.current
     // Top Picks' pictures and motion wait for the feed — see LocalArtworkImages.
     val feedReady = state !is UiState.Loading
@@ -274,11 +359,12 @@ fun HomeScreen(
     PausedWhileScrolling(listState) {
 
 
+    Box(modifier) {
     PullToRefresh(
         refreshing = refreshing,
         onRefresh = onRefresh,
         state = pullState,
-        modifier = modifier,
+        modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
             state = listState,
@@ -296,7 +382,12 @@ fun HomeScreen(
             },
         ) {
             if (title != null) {
-                item { HomeTitle(title) }
+                item { HomeTitle(title, onSantaCapTap = capTap) }
+            }
+            if (onChipSelect != null && chips.isNotEmpty()) {
+                item(key = "home-chips") {
+                    HomeChipRow(chips = chips, selected = selectedChip, onSelect = onChipSelect)
+                }
             }
             if (!signedIn && onSignIn != null) {
                 item {
@@ -309,7 +400,10 @@ fun HomeScreen(
                     )
                 }
             }
-            if (onTopPickClick != null) {
+            if (state is UiState.Loading && speedDialOn && !chipFeed) {
+                speedDialSkeleton()
+            }
+            if (state !is UiState.Success && onTopPickClick != null && !chipFeed && homeLayout.isVisible(HomeLayout.TOP_PICKS)) {
                 when {
                     !topPicks.isNullOrEmpty() -> item(key = "top-picks") {
                         TopPicksShelf(
@@ -324,35 +418,45 @@ fun HomeScreen(
             }
             when (state) {
                 is UiState.Loading -> {
-                    if (recentlyPlayedLoading) {
+                    if (recentlyPlayedLoading && !chipFeed) {
                         recentlyPlayedSkeleton()
                         // Recents owns the leading layout while its request is
                         // pending, so the feed behind it starts with ordinary
                         // shelf placeholders rather than another hero card.
                         feedSkeleton(firstIsHero = false)
                     } else {
-                        feedSkeleton(firstIsHero = leadHero)
+                        feedSkeleton(firstIsHero = leadHero && !chipFeed)
                     }
                 }
                 is UiState.Error -> item {
                     MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
                 }
                 is UiState.Success -> {
-                    if (recentlyPlayedLoading) {
+                    if (recentlyPlayedLoading && !chipFeed) {
                         recentlyPlayedSkeleton()
                     }
-                    // The loading skeleton already owns the hero slot. Until
-                    // Recently Played lands, every real shelf must retain its
-                    // compact-card layout instead of briefly becoming a hero.
-                    itemsIndexedShelves(
+                    if (chipFeed && state.data.isEmpty()) {
+                        item(key = "home-chip-empty") {
+                            MessageState(stringResource(Res.string.home_chip_empty))
+                        }
+                    }
+                    // A chip's feed is YouTube's category page: Top Picks, Moods,
+                    // Speed Dial and the listener's Home order step aside.
+                    homeRows(
                         shelves = state.data,
-                        onMoodClick = onMoodClick,
+                        layout = if (chipFeed) HomeLayout.Default else homeLayout,
+                        topPicks = topPicks,
+                        topPicksLoading = topPicksLoading,
+                        listenerName = listenerName,
+                        onTopPickClick = onTopPickClick.takeUnless { chipFeed },
+                        onTopPickLongPress = onTopPickLongPress,
+                        onMoodClick = onMoodClick.takeUnless { chipFeed },
                         onMoodsShowAll = onMoodsShowAll,
                         onItemClick = onItemClick,
                         onItemLongPress = onItemLongPress,
                         currentSong = currentSong,
                         isPlaying = isPlaying,
-                        firstIsHero = leadHero && !recentlyPlayedLoading,
+                        firstIsHero = leadHero && !recentlyPlayedLoading && !chipFeed,
                         recentsViewType = recentsViewType,
                         onRecentsViewTypeToggle = {
                             AppUi.host.setHomeRecentsViewType(
@@ -364,12 +468,15 @@ fun HomeScreen(
                             )
                         },
                         onShelfOpen = onShelfOpen,
-
+                        speedDialGrid = speedDialOn && !chipFeed,
                     )
                     if (loadingMore) feedMoreSkeleton()
                 }
             }
         }
+    }
+    // Over the feed; draws only, so taps and scrolls pass through it.
+    Snowfall(snowBurst)
     }
 
     }
@@ -396,11 +503,19 @@ fun HomeScreen(
 }
 
 /**
- * Recents mirrors the artist page's top-tracks pager. Any other lead shelf keeps
- * Apple's full-bleed treatment, while the remaining shelves use square cards.
+ * Home's rows in the listener's order, preserving desktop's Recents list/grid switcher,
+ * optional hero lead shelf, and See All shelf headers.
  */
-private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
+private fun androidx.compose.foundation.lazy.LazyListScope.homeRows(
     shelves: List<HomeShelf>,
+    layout: HomeLayout,
+    topPicks: List<TopPick>?,
+    topPicksLoading: Boolean,
+    listenerName: String?,
+    onTopPickClick: ((TopPick, String) -> Unit)?,
+    onTopPickLongPress: ((TopPick) -> Unit)?,
+    onMoodClick: ((TopPickMood, String) -> Unit)?,
+    onMoodsShowAll: () -> Unit,
     onItemClick: (ShelfItem, String) -> Unit,
     onItemLongPress: ((ShelfItem) -> Unit)?,
     currentSong: Song?,
@@ -409,56 +524,145 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     recentsViewType: LibraryViewType,
     onRecentsViewTypeToggle: () -> Unit,
     onShelfOpen: ((HomeShelf) -> Unit)?,
-    onMoodClick: ((TopPickMood, String) -> Unit)? = null,
-    onMoodsShowAll: () -> Unit = {},
-
+    speedDialGrid: Boolean = false,
 ) {
-    shelves.forEachIndexed { index, shelf ->
-        // Find Your Mood follows the lead shelf, as on Apple Music's Home.
-        if (index == 1 && onMoodClick != null) {
-            item(key = "find-your-mood", contentType = "find-your-mood") { FindYourMoodShelf(onMoodClick, onMoodsShowAll) }
+    val speedDialKey = if (speedDialGrid) {
+        shelves.firstOrNull { isSpeedDialSource(it.title) && it.items.isNotEmpty() }
+            ?.let { HomeLayout.keyForShelf(it.title, RECENTS_TITLE) }
+    } else {
+        null
+    }
+    val natural = buildList {
+        if (onTopPickClick != null) {
+            add(HomeSectionPref(HomeLayout.TOP_PICKS, "Top Picks"))
         }
-        val isListenAgain = isListenAgainTitle(shelf.title)
-        val isRecentShelf = !isListenAgain && (shelf.layout == ShelfLayout.LIST ||
-            (index == 0 && shelf.title.equals(RECENTS_TITLE, ignoreCase = true)))
-        val isHeroShelf = !isRecentShelf && !isListenAgain && index == 0 && firstIsHero &&
-            shelf.layout == ShelfLayout.CARDS && shelf.items.none { it.isVideo }
-        val shelfContentType = when {
-            isRecentShelf -> "shelf-recent"
-            isHeroShelf -> "shelf-hero"
-            else -> "shelf-cards"
+        shelves.forEachIndexed { index, shelf ->
+            add(HomeSectionPref(HomeLayout.keyForShelf(shelf.title, RECENTS_TITLE), shelf.title))
+            // Find Your Mood follows the lead shelf, as on Apple Music's Home.
+            if (index == 0 && onMoodClick != null) {
+                add(HomeSectionPref(HomeLayout.FIND_YOUR_MOOD, "Find Your Mood"))
+            }
         }
-        item(key = shelf.title + index, contentType = shelfContentType) {
-            val openItem: (ShelfItem) -> Unit = { item -> onItemClick(item, shelf.title) }
-            // Listen again and Quick picks are lists on the web player, as
-            // Recents is here: one pager for all three.
-            if (isRecentShelf) {
-                RecentShelf(
-                    shelf = shelf,
-                    viewType = recentsViewType,
-                    onViewTypeToggle = onRecentsViewTypeToggle,
-                    onItemClick = openItem,
-                    onItemLongPress = onItemLongPress,
-                    currentSong = currentSong,
-                    isPlaying = isPlaying,
-                )
-            } else if (isHeroShelf) {
-                HeroShelf(
-                    shelf = shelf,
-                    onItemClick = openItem,
-                    onItemLongPress = onItemLongPress,
-                    currentSong = currentSong,
-                    isPlaying = isPlaying,
-                    onShelfOpen = onShelfOpen,
-                )
-            } else {
-                Shelf(
-                    shelf = shelf,
-                    onItemClick = openItem,
-                    onItemLongPress = onItemLongPress,
-                    currentSong = currentSong,
-                    isPlaying = isPlaying,
-                    onShelfOpen = onShelfOpen,
+        if (shelves.isEmpty() && onMoodClick != null) {
+            add(HomeSectionPref(HomeLayout.FIND_YOUR_MOOD, "Find Your Mood"))
+        }
+    }.distinctBy { it.key }
+    val indexByKey = shelves.withIndex()
+        .distinctBy { (_, shelf) -> HomeLayout.keyForShelf(shelf.title, RECENTS_TITLE) }
+        .associate { (index, shelf) ->
+            HomeLayout.keyForShelf(shelf.title, RECENTS_TITLE) to (index to shelf)
+        }
+    layout.arrange(natural).withSpeedDialLeading(speedDialKey, layout).forEach { section ->
+        when (section.key) {
+            HomeLayout.TOP_PICKS -> when {
+                !topPicks.isNullOrEmpty() -> item(key = "top-picks") {
+                    TopPicksShelf(
+                        picks = topPicks,
+                        listenerName = listenerName,
+                        onClick = onTopPickClick!!,
+                        onLongPress = onTopPickLongPress,
+                    )
+                }
+                topPicks == null && topPicksLoading -> topPicksSkeleton()
+            }
+            HomeLayout.FIND_YOUR_MOOD -> item(key = "find-your-mood", contentType = "find-your-mood") {
+                FindYourMoodShelf(onMoodClick!!, onMoodsShowAll)
+            }
+            else -> indexByKey[section.key]?.let { (index, shelf) ->
+                val isListenAgain = isListenAgainTitle(shelf.title)
+                val isRecentShelf = !isListenAgain && (shelf.layout == ShelfLayout.LIST ||
+                    (index == 0 && shelf.title.equals(RECENTS_TITLE, ignoreCase = true)))
+                val isHeroShelf = !isRecentShelf && !isListenAgain && index == 0 && firstIsHero &&
+                    shelf.layout == ShelfLayout.CARDS && shelf.items.none { it.isVideo }
+                val shelfContentType = when {
+                    isRecentShelf -> "shelf-recent"
+                    isHeroShelf -> "shelf-hero"
+                    else -> "shelf-cards"
+                }
+                item(key = section.key, contentType = shelfContentType) {
+                    val openItem: (ShelfItem) -> Unit = { item -> onItemClick(item, shelf.title) }
+                    if (section.key == speedDialKey) {
+                        SpeedDialShelf(
+                            shelf = shelf,
+                            title = stringResource(Res.string.speed_dial),
+                            onItemClick = openItem,
+                            onItemLongPress = onItemLongPress,
+                            currentSong = currentSong,
+                            isPlaying = isPlaying,
+                        )
+                    } else if (isRecentShelf) {
+                        RecentShelf(
+                            shelf = shelf,
+                            viewType = recentsViewType,
+                            onViewTypeToggle = onRecentsViewTypeToggle,
+                            onItemClick = openItem,
+                            onItemLongPress = onItemLongPress,
+                            currentSong = currentSong,
+                            isPlaying = isPlaying,
+                        )
+                    } else if (isHeroShelf) {
+                        HeroShelf(
+                            shelf = shelf,
+                            onItemClick = openItem,
+                            onItemLongPress = onItemLongPress,
+                            currentSong = currentSong,
+                            isPlaying = isPlaying,
+                            onShelfOpen = onShelfOpen,
+                        )
+                    } else {
+                        Shelf(
+                            shelf = shelf,
+                            onItemClick = openItem,
+                            onItemLongPress = onItemLongPress,
+                            currentSong = currentSong,
+                            isPlaying = isPlaying,
+                            onShelfOpen = onShelfOpen,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun List<HomeSectionPref>.withSpeedDialLeading(key: String?, layout: HomeLayout): List<HomeSectionPref> {
+    if (key == null || layout.sections.any { it.key == key }) return this
+    val at = indexOfFirst { it.key == key }
+    if (at <= 0) return this
+    return toMutableList().also { it.add(0, it.removeAt(at)) }
+}
+
+@Composable
+private fun HomeChipRow(
+    chips: List<HomeChip>,
+    selected: HomeChip?,
+    onSelect: (HomeChip?) -> Unit,
+) {
+    val gutter = if (LocalDesktopCompactHeadings.current) DESKTOP_PAGE_GUTTER else PAGE_GUTTER
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+        contentPadding = PaddingValues(horizontal = gutter),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(chips, key = { it.title }) { chip ->
+            val isSelected = chip == selected
+            val ink = MaterialTheme.colorScheme.onSurface
+            val fill by animateColorAsState(if (isSelected) ink else ink.copy(alpha = 0.1f), label = "chipFill")
+            val label by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.surface else ink, label = "chipLabel")
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(CircleShape)
+                    .background(fill)
+                    .clickable { onSelect(if (isSelected) null else chip) }
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = chip.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = label,
+                    maxLines = 1,
                 )
             }
         }
@@ -747,29 +951,92 @@ fun CompactTrackDivider(modifier: Modifier = Modifier) {
  * system font scale.
  */
 @Composable
-private fun HomeTitle(title: String, modifier: Modifier = Modifier) {
+private fun HomeTitle(
+    title: String,
+    /** The Santa cap is worn, and this is its tap. Null for no cap. */
+    onSantaCapTap: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
     val compactHeadings = LocalDesktopCompactHeadings.current
     val gutter = if (compactHeadings) DESKTOP_PAGE_GUTTER else PAGE_GUTTER
     val style = if (compactHeadings) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge
     val logoHeight = with(LocalDensity.current) { (style.fontSize * LOGO_TO_FONT).toDp() }
+    val capWidth = logoHeight * LOGO_ASPECT * (CAP_BRIM_TO_LOGO / CAP_BRIM_WIDTH)
+    val capHeight = capWidth * (CAP_UNITS_H / CAP_UNITS_W)
+    val capX = logoHeight * LOGO_ASPECT * CAP_ANCHOR_X - capWidth * CAP_BRIM_X
+    val capY = logoHeight * CAP_ANCHOR_Y - capHeight * CAP_BRIM_Y
+    val topPadding = when {
+        compactHeadings -> LocalDesktopPageTitleTopPadding.current
+        onSantaCapTap != null -> maxOf(8.dp, -capY + 4.dp)
+        else -> 8.dp
+    }
     Column(
         modifier = modifier.padding(
             start = gutter,
             end = gutter,
-            top = if (LocalDesktopIntegratedTitleBar.current) 0.dp else 8.dp,
+            top = topPadding,
             bottom = 8.dp,
         ),
     ) {
         if (!compactHeadings) {
-            Icon(
-                painter = painterResource(Res.drawable.ic_logo),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onBackground,
+            val scope = rememberCoroutineScope()
+            val haptics = LocalHapticFeedback.current
+            // A springy wobble on the cap's layer when it is tapped: only the
+            // layer's rotation changes, nothing is recomposed or redrawn.
+            val wobble = remember { Animatable(0f) }
+            val capTap: (() -> Unit)? = onSantaCapTap?.let { tap ->
+                {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    tap()
+                    scope.launch {
+                        wobble.snapTo(0f)
+                        wobble.animateTo(0f, spring(dampingRatio = 0.28f, stiffness = 260f), initialVelocity = 420f)
+                    }
+                }
+            }
+            Box(
                 modifier = Modifier
                     .padding(bottom = 14.dp)
                     .height(logoHeight)
-                    .aspectRatio(LOGO_ASPECT),
-            )
+                    .aspectRatio(LOGO_ASPECT)
+                    .then(
+                        if (capTap != null) {
+                            Modifier.foundationClickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = capTap,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                Icon(
+                    painter = painterResource(Res.drawable.ic_logo),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (capTap != null) {
+                    val label = stringResource(Res.string.santa_cap_play)
+                    SantaCap(
+                        Modifier
+                            .wrapContentSize(Alignment.TopStart, unbounded = true)
+                            .offset(capX, capY)
+                            .size(capWidth, capHeight)
+                            .graphicsLayer {
+                                rotationZ = CAP_TILT + wobble.value
+                                transformOrigin = TransformOrigin(CAP_BRIM_X, CAP_BRIM_Y)
+                            }
+                            .foundationClickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClickLabel = label,
+                                onClick = capTap,
+                            ),
+                    )
+                }
+            }
         }
         Text(
             text = title,
@@ -785,6 +1052,13 @@ private const val LOGO_TO_FONT = 0.9f
 
 /** ic_logo's viewport, 730 x 484. */
 private const val LOGO_ASPECT = 730f / 484f
+
+/** The Santa cap's brim against the wordmark's width: about as long as its top stroke. */
+private const val CAP_BRIM_TO_LOGO = 0.66f
+private const val CAP_ANCHOR_X = 0.52f
+private const val CAP_ANCHOR_Y = 0.21f
+/** Worn at a jaunty angle, tipped to the left. */
+private const val CAP_TILT = -18f
 
 /**
  * Shared by the home feed, Explore and Library so headings line up across tabs.

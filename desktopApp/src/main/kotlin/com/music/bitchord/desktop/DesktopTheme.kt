@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 
 /** Follow the OS until the listener explicitly picks a theme. */
@@ -26,6 +27,7 @@ internal object DesktopTheme {
     private const val KEY = "desktop_theme_mode"
     private const val KEY_PITCH_BLACK = "desktop_pitch_black"
     private const val KEY_KDE_ACCENT = "desktop_kde_accent"
+    private const val KEY_USE_SYSTEM_ACCENT = "desktop_use_system_accent"
 
     var mode: DesktopThemeMode by mutableStateOf(
         DesktopThemeMode.fromStored(DesktopPersistence().string(KEY, DesktopThemeMode.SYSTEM.name)),
@@ -34,6 +36,26 @@ internal object DesktopTheme {
 
     private var systemDark: Boolean by mutableStateOf(mode == DesktopThemeMode.SYSTEM && DesktopSystemTheme.isDark())
 
+    /**
+     * The one accent setting: switches, primary buttons, and nav highlights
+     * follow the OS accent color. Fork: a previously enabled KDE accent
+     * migrates into this toggle, and on KDE Plasma the colour is read from
+     * kdeglobals (our reader) so it matches Plasma exactly instead of the
+     * portal/GNOME colour the generic system path would pick first.
+     */
+    var useSystemAccent: Boolean by mutableStateOf(
+        DesktopPersistence().boolean(KEY_USE_SYSTEM_ACCENT, false) ||
+            DesktopPersistence().boolean(KEY_KDE_ACCENT, false),
+    )
+        private set
+
+    var systemAccentColors: DesktopSystemAccentColors? by mutableStateOf(
+        if (useSystemAccent && !DesktopKdeAccent.isAvailable) DesktopSystemTheme.accentColors() else null,
+    )
+        private set
+
+    val systemAccent: Color? get() = systemAccentColors?.base
+
     // Trigger the initial appearance read outside the Swing render path.
     fun initialize() = Unit
 
@@ -41,23 +63,30 @@ internal object DesktopTheme {
     var pitchBlack: Boolean by mutableStateOf(DesktopPersistence().boolean(KEY_PITCH_BLACK, false))
         private set
 
-    /**
-     * Opt-in: follow KDE Plasma's accent colour instead of BitChord's own.
-     * Off by default, and only meaningful where kdeglobals exists.
-     */
-    var useKdeAccent: Boolean by mutableStateOf(DesktopPersistence().boolean(KEY_KDE_ACCENT, false))
-        private set
-
+    /** KDE Plasma accent, used as the system accent where kdeglobals exists. */
     private var kdeAccent: Color? by mutableStateOf(
-        if (useKdeAccent) DesktopKdeAccent.read() else null,
+        if (useSystemAccent && DesktopKdeAccent.isAvailable) DesktopKdeAccent.read() else null,
     )
 
     /** Effective theme. Use this for *all* UI decisions, never mode == LIGHT/DARK. */
     val isDark: Boolean get() = resolveDark(mode, systemDark)
     val isLight: Boolean get() = !isDark
     val palette: DesktopThemePalette
-        get() = resolvePalette(mode, systemDark, pitchBlack)
-            .let { base -> if (useKdeAccent) kdeAccent?.let { withAccent(base, it) } ?: base else base }
+        get() = resolvePalette(
+            choice = mode,
+            osDark = systemDark,
+            pitchBlack = pitchBlack,
+            // On KDE the KDE reader above is authoritative; the system-accent
+            // path (portal/GNOME first) must not fight it with a different colour.
+            useSystemAccent = useSystemAccent && !DesktopKdeAccent.isAvailable,
+            systemAccentColors = systemAccentColors,
+        ).let { base ->
+            if (useSystemAccent && DesktopKdeAccent.isAvailable) {
+                kdeAccent?.let { withAccent(base, it) } ?: base
+            } else {
+                base
+            }
+        }
 
     /** Replace only the accent-bearing tokens; surfaces keep BitChord's own palette. */
     internal fun withAccent(base: DesktopThemePalette, accent: Color): DesktopThemePalette =
@@ -65,6 +94,7 @@ internal object DesktopTheme {
             accent = accent,
             onAccent = if (accent.luminance() > 0.45f) Color.Black else Color.White,
             navAccent = accent,
+            switchAccent = accent,
         )
 
     /** Pitch black is an explicit Dark-mode option, not a hidden System-mode override. */
@@ -74,10 +104,33 @@ internal object DesktopTheme {
         choice: DesktopThemeMode,
         osDark: Boolean,
         pitchBlack: Boolean,
-    ): DesktopThemePalette = when {
-        !resolveDark(choice, osDark) -> LIGHT_PALETTE
-        supportsPitchBlack(choice) && pitchBlack -> PITCH_BLACK_PALETTE
-        else -> DARK_PALETTE
+        useSystemAccent: Boolean = false,
+        systemAccent: Color? = null,
+        systemAccentColors: DesktopSystemAccentColors? = null,
+    ): DesktopThemePalette {
+        val isDarkTheme = resolveDark(choice, osDark)
+        val base = when {
+            !isDarkTheme -> LIGHT_PALETTE
+            supportsPitchBlack(choice) && pitchBlack -> PITCH_BLACK_PALETTE
+            else -> DARK_PALETTE
+        }
+        val rawAccent = systemAccentColors?.forTheme(isDarkTheme) ?: systemAccent
+        if (!useSystemAccent || rawAccent == null) return base
+        val hasThemedShade = if (isDarkTheme) systemAccentColors?.dark != null else systemAccentColors?.light != null
+        val resolvedAccent = when {
+            hasThemedShade -> rawAccent
+            isDarkTheme && rawAccent.luminance() < 0.14f -> lerp(rawAccent, Color.White, 0.25f)
+            !isDarkTheme && rawAccent.luminance() > 0.65f -> lerp(rawAccent, Color.Black, 0.25f)
+            else -> rawAccent
+        }
+        // WCAG crossover between black and white foregrounds is sqrt(1.05 * 0.05) - 0.05 ~= 0.179.
+        val resolvedOnAccent = if (resolvedAccent.luminance() > 0.179f) Color.Black else Color.White
+        return base.copy(
+            accent = resolvedAccent,
+            onAccent = resolvedOnAccent,
+            navAccent = resolvedAccent,
+            switchAccent = resolvedAccent,
+        )
     }
 
     internal fun resolveDark(choice: DesktopThemeMode, osDark: Boolean): Boolean = when (choice) {
@@ -103,18 +156,32 @@ internal object DesktopTheme {
         pitchBlack = enabled
     }
 
-    fun updateUseKdeAccent(enabled: Boolean) {
-        if (useKdeAccent == enabled) return
-        DesktopPersistence().saveBoolean(KEY_KDE_ACCENT, enabled)
-        useKdeAccent = enabled
-        if (enabled) kdeAccent = DesktopKdeAccent.read()
-    }
-
-    /** Called from the main window's poll while the KDE accent option is on. */
+    /** Called from the main window's poll while the accent option is on, on KDE. */
     fun refreshKdeAccent() {
-        if (!useKdeAccent) return
+        if (!useSystemAccent || !DesktopKdeAccent.isAvailable) return
         val latest = DesktopKdeAccent.read()
         if (kdeAccent != latest) kdeAccent = latest
+    }
+
+    fun updateUseSystemAccent(enabled: Boolean) {
+        if (useSystemAccent == enabled) return
+        DesktopPersistence().saveBoolean(KEY_USE_SYSTEM_ACCENT, enabled)
+        // The old KDE toggle is gone; keep its key in sync so nothing revives it.
+        DesktopPersistence().saveBoolean(KEY_KDE_ACCENT, false)
+        useSystemAccent = enabled
+        if (enabled && DesktopKdeAccent.isAvailable) {
+            kdeAccent = DesktopKdeAccent.read()
+        } else if (enabled && systemAccentColors == null) {
+            systemAccentColors = DesktopSystemTheme.accentColors()
+        }
+    }
+
+    fun updateSystemAccent(color: Color?) {
+        updateSystemAccentColors(color?.let { DesktopSystemAccentColors(base = it) })
+    }
+
+    fun updateSystemAccentColors(colors: DesktopSystemAccentColors?) {
+        if (systemAccentColors != colors) systemAccentColors = colors
     }
 }
 
@@ -144,6 +211,7 @@ internal data class DesktopThemePalette(
     val subtleFill: Color,
     val stripedRow: Color,
     val navAccent: Color,
+    val switchAccent: Color,
     val navSelectedSurface: Color,
     val sidebarSurface: Color,
     val chromeSurface: Color,
@@ -176,6 +244,7 @@ internal val DARK_PALETTE = DesktopThemePalette(
     subtleFill = Color(0x14FFFFFF),
     stripedRow = Color(0x0AFFFFFF),
     navAccent = Color(0xFFFA586A),
+    switchAccent = Color(0xFF30D158),
     navSelectedSurface = Color(0xFF2D2D2D),
     sidebarSurface = Color(0xFF0D0D0F),
     chromeSurface = Color(0xFF0D0D0F),
@@ -220,6 +289,7 @@ internal val LIGHT_PALETTE = DesktopThemePalette(
     subtleFill = Color(0x111D2636),
     stripedRow = Color(0x0D1D2636),
     navAccent = Color(0xFFCD3659),
+    switchAccent = Color(0xFF34C759),
     navSelectedSurface = Color(0xFFDDDDDD),
     sidebarSurface = Color(0xFFE9ECF2),
     chromeSurface = Color(0xFFF0F2F6),

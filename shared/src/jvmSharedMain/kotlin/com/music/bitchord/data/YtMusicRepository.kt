@@ -3,6 +3,10 @@ package com.music.bitchord.data
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.innertube.Innertube
 import com.music.bitchord.data.innertube.InnertubeParser
+import com.music.bitchord.data.innertube.OfficialVersion
+import com.music.bitchord.data.innertube.ResolvedVersion
+import com.music.bitchord.data.innertube.VersionInfo
+import com.music.bitchord.data.innertube.VersionTimeMap
 import com.music.bitchord.data.model.Account
 import com.music.bitchord.data.model.AccountChannel
 import com.music.bitchord.data.model.isExactArtistMatch
@@ -50,9 +54,112 @@ object YtMusicRepository {
     private val audioVersionCache = ConcurrentHashMap<String, Song>()
     // Cache successful video lookups only. A temporary miss must remain retryable.
     private val videoVersionCache = ConcurrentHashMap<String, Song>()
+    // Bidirectional cache of watch-queue pairs and their VersionTimeMap alignment.
+    private val versionInfoCache = ConcurrentHashMap<String, VersionInfo>()
 
     fun cachedAudioVersion(videoId: String): Song? = audioVersionCache[videoId]
     fun cachedVideoVersion(videoId: String): Song? = videoVersionCache[videoId]
+    fun cachedVersionMap(videoId: String): VersionTimeMap? = versionInfoCache[videoId]?.official?.map
+
+    private fun rememberPair(a: Song, aIsVideo: Boolean, b: Song, map: VersionTimeMap?) {
+        versionInfoCache[a.videoId] = VersionInfo(
+            isVideo = aIsVideo,
+            self = a,
+            official = OfficialVersion(song = b, map = map),
+        )
+        versionInfoCache[b.videoId] = VersionInfo(
+            isVideo = !aIsVideo,
+            self = b,
+            official = OfficialVersion(song = a, map = map?.inverted()),
+        )
+        if (aIsVideo) {
+            audioVersionCache[a.videoId] = b.copy(isVideo = false)
+            videoVersionCache[b.videoId] = a.copy(isVideo = true)
+        } else {
+            videoVersionCache[a.videoId] = b.copy(isVideo = true)
+            audioVersionCache[b.videoId] = a.copy(isVideo = false)
+        }
+    }
+
+    /**
+     * Song or video, and YouTube Music's own paired cut with `segmentMap`
+     * alignment if the watch queue exposes one.
+     */
+    suspend fun versionsOf(song: Song): VersionInfo {
+        versionInfoCache[song.videoId]?.let { return it }
+        val root = runCatching { Innertube.watchNext(song.videoId) }.getOrNull()
+        val info = root?.let { InnertubeParser.parseVersions(it, song.videoId) }
+            ?: VersionInfo(isVideo = song.isVideo, self = null, official = null)
+        val official = info.official
+        if (official != null) {
+            rememberPair(song, info.isVideo, official.song, official.map)
+        } else if (root != null) {
+            versionInfoCache[song.videoId] = info
+        }
+        Log.d(
+            TAG,
+            "versions(${song.videoId}): ${if (info.isVideo) "video" else "song"}; " +
+                if (official != null) {
+                    "YouTube pairs ${official.song.videoId} (${official.map?.segments?.size ?: 0} segments)"
+                } else {
+                    "no official pair"
+                },
+        )
+        return info
+    }
+
+    /**
+     * The other cut of [song]: YouTube Music's official watch-queue pair
+     * (with its `VersionTimeMap` when available), otherwise the best search
+     * match with no duration veto. Returns null when no match exists.
+     */
+    suspend fun otherVersionOf(song: Song): ResolvedVersion? {
+        val info = versionsOf(song)
+        info.official?.let { official ->
+            val targetIsVideo = !info.isVideo
+            return ResolvedVersion(
+                song = official.song.copy(isVideo = targetIsVideo),
+                isVideo = targetIsVideo,
+                map = official.map,
+            )
+        }
+        val wantVideo = !info.isVideo
+        val artist = song.artist.ifBlank { info.self?.artist.orEmpty() }
+        if (artist.isBlank()) {
+            Log.w(TAG, "versions(${song.videoId}): no official pair and no artist to search '${song.title}'")
+            return null
+        }
+        // Video timing includes intros and outros the catalogue song omits, so runtimes are not vetoed.
+        val target = TrackMatcher.Target(
+            title = song.title,
+            artist = artist,
+            durationSec = null,
+            isVideo = info.isVideo,
+        )
+        val filter = if (wantVideo) SearchFilter.VIDEOS else SearchFilter.SONGS
+        for (query in TrackMatcher.queries(target)) {
+            val candidates = search(query, filter)
+                .getOrNull()
+                ?.filterIsInstance<SearchResult.Track>()
+                ?.map { it.song }
+                ?.filter { it.videoId != song.videoId }
+                .orEmpty()
+            val best = TrackMatcher.ranked(candidates, target).firstOrNull()
+                ?: if (wantVideo) {
+                    TrackMatcher.bestOfficialVideoForAudio(candidates, target)
+                } else {
+                    TrackMatcher.bestOfficialAudioForVideo(candidates, target)
+                }
+            if (best != null) {
+                Log.d(TAG, "versions(${song.videoId}): '${song.title}' -> '${best.title}' (${best.videoId}) by search")
+                val tagged = best.copy(isVideo = wantVideo)
+                rememberPair(song, info.isVideo, tagged, null)
+                return ResolvedVersion(song = tagged, isVideo = wantVideo, map = null)
+            }
+        }
+        Log.w(TAG, "versions(${song.videoId}): no ${if (wantVideo) "video" else "song"} version of '${song.title}'")
+        return null
+    }
 
     /** Remember a Song/Video pair in both directions, so switching back is instant. */
     private fun cacheVersionPair(video: Song, audio: Song) {
@@ -70,10 +177,15 @@ object YtMusicRepository {
      * shelves the same way the official app does as you scroll; signed out
      * it's empty and there's nothing more to fetch.
      */
-    suspend fun home(): Result<HomeFeed> = call("home") {
-        val home = Innertube.browse("FEmusic_home")
-        HomeFeed(InnertubeParser.parseHome(home), InnertubeParser.continuationToken(home))
-    }
+    suspend fun home(chipParams: String? = null): Result<HomeFeed> =
+        call(if (chipParams == null) "home" else "home:chip") {
+            val home = Innertube.browse("FEmusic_home", chipParams)
+            HomeFeed(
+                shelves = InnertubeParser.parseHome(home),
+                continuation = InnertubeParser.continuationToken(home),
+                chips = if (chipParams == null) InnertubeParser.parseHomeChips(home) else emptyList(),
+            )
+        }
 
     /** Recently played is rendered independently, at the top of the Play page. */
     suspend fun homeRecentlyPlayed(): Result<HomeShelf?> = call("home:recent") { recentlyPlayed() }
@@ -611,6 +723,11 @@ object YtMusicRepository {
      * parallel and a feed that fails or is simply empty (a fresh account has
      * no saved albums) is dropped rather than failing the whole page.
      */
+    /** Fetches only the Playlists shelf for lightweight startup sidebar hydration. */
+    suspend fun playlistsShelf(): Result<List<ShelfItem>> = call("library:playlistsShelf") {
+        libraryItemsPaged(LIBRARY_PLAYLISTS)
+    }
+
     suspend fun library(): Result<LibraryPage> = call("library") {
         coroutineScope {
             // Liked Music is read one page at a time. The first page is what

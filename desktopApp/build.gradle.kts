@@ -1,3 +1,4 @@
+import java.net.URI
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
@@ -89,19 +90,87 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val ortVersion = "1.29.0"
-val ortArtifact = "com.microsoft.onnxruntime:onnxruntime:$ortVersion"
+val linuxOrtGpuEnabled = providers.gradleProperty("bitchord.ort.gpu").orNull == "true"
+val ortVersion = if (targetOs == "windows") "1.24.3" else "1.29.0"
+val ortArtifact = if (targetOs == "linux" && linuxOrtGpuEnabled) {
+    "com.microsoft.onnxruntime:onnxruntime_gpu:$ortVersion"
+} else {
+    "com.microsoft.onnxruntime:onnxruntime:$ortVersion"
+}
 val ortPlatform = if (targetOs == "windows") "win-x64" else "linux-x64"
 val ortDistribution by configurations.creating {
     isCanBeConsumed = false
     isTransitive = false
 }
+val windowsDirectMlOrtNupkg = layout.buildDirectory.file("onnxruntime/microsoft.ml.onnxruntime.directml-1.24.3.nupkg")
+val downloadWindowsDirectMlOrt by tasks.registering {
+    description = "Downloads Microsoft.ML.OnnxRuntime.DirectML 1.24.3 NuGet package for Windows GPU acceleration."
+    outputs.file(windowsDirectMlOrtNupkg)
+    onlyIf { targetOs == "windows" }
+    doLast {
+        val dest = windowsDirectMlOrtNupkg.get().asFile
+        if (!dest.isFile || dest.length() == 0L) {
+            dest.parentFile.mkdirs()
+            URI(
+                "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.3/microsoft.ml.onnxruntime.directml.1.24.3.nupkg",
+            ).toURL().openStream().use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+    }
+}
+val windowsDirectMlRuntimeNupkg = layout.buildDirectory.file("onnxruntime/microsoft.ai.directml-1.15.4.nupkg")
+val downloadWindowsDirectMlRuntime by tasks.registering {
+    description = "Downloads Microsoft.AI.DirectML 1.15.4 NuGet package for DirectML.dll."
+    outputs.file(windowsDirectMlRuntimeNupkg)
+    onlyIf { targetOs == "windows" }
+    doLast {
+        val dest = windowsDirectMlRuntimeNupkg.get().asFile
+        if (!dest.isFile || dest.length() == 0L) {
+            dest.parentFile.mkdirs()
+            URI(
+                "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg",
+            ).toURL().openStream().use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+    }
+}
+val windowsDirectMlNativeDir = layout.buildDirectory.dir("onnxruntime/directml-native")
+val extractWindowsDirectMlDll by tasks.registering(Copy::class) {
+    dependsOn(downloadWindowsDirectMlRuntime)
+    onlyIf { targetOs == "windows" }
+    from({ zipTree(windowsDirectMlRuntimeNupkg.get().asFile) }) {
+        include("bin/x64-win/DirectML.dll")
+        eachFile { path = "DirectML.dll" }
+    }
+    includeEmptyDirs = false
+    into(windowsDirectMlNativeDir)
+    doLast {
+        check(File(windowsDirectMlNativeDir.get().asFile, "DirectML.dll").isFile) {
+            "DirectML.dll was not extracted from Microsoft.AI.DirectML NuGet package"
+        }
+    }
+}
 val targetOnnxRuntime by tasks.registering(Zip::class) {
     description = "Copies the official ONNX Runtime Java API and native binaries for $ortPlatform."
     archiveFileName.set("onnxruntime-$ortVersion-$ortPlatform.jar")
     destinationDirectory.set(layout.buildDirectory.dir("onnxruntime"))
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    inputs.property("ortArtifact", ortArtifact)
     inputs.files(ortDistribution)
-    from({ zipTree(ortDistribution.singleFile) })
+    if (targetOs == "windows") {
+        dependsOn(downloadWindowsDirectMlOrt)
+        from({ zipTree(windowsDirectMlOrtNupkg.get().asFile) }) {
+            include("runtimes/win-x64/native/onnxruntime.dll")
+            eachFile { path = "ai/onnxruntime/native/win-x64/onnxruntime.dll" }
+        }
+    }
+    from({ zipTree(ortDistribution.singleFile) }) {
+        if (targetOs == "windows") {
+            exclude("ai/onnxruntime/native/win-x64/onnxruntime.dll")
+        }
+    }
     includeEmptyDirs = false
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
@@ -158,9 +227,8 @@ dependencies {
     implementation("org.bytedeco:ffmpeg:$ffmpegVersion:$nativeClassifier")
 
     // The same backdrop blur the Android build uses for its floating bars.
-    // On Windows, 1.7.2 keeps this Compose Desktop 1.10.3 app on the matching UI/text/animation
-    // runtime. Preserve Linux's existing dependency graph exactly as it was.
-    val desktopHazeVersion = if (targetOs == "windows") "1.7.2" else "1.7.3"
+    // Keep in step with :desktopHaze and the Compose version :desktopUi selects.
+    val desktopHazeVersion = "1.7.3"
     implementation("dev.chrisbanes.haze:haze:$desktopHazeVersion")
     implementation("dev.chrisbanes.haze:haze-materials:$desktopHazeVersion")
 
@@ -168,7 +236,6 @@ dependencies {
     implementation(compose.foundation)
     implementation(compose.material3)
     implementation(compose.components.resources)
-    implementation(compose.materialIconsExtended)
     // The Skiko runtime rides in on this, and Skiko is per-platform.
     implementation(if (targetOs == "windows") compose.desktop.windows_x64 else compose.desktop.linux_x64)
 
@@ -492,6 +559,13 @@ tasks.named<ProcessResources>("processResources") {
         include("*.dll")
         into("native")
     }
+    if (targetOs == "windows") {
+        dependsOn(extractWindowsDirectMlDll)
+        from(windowsDirectMlNativeDir) {
+            include("DirectML.dll")
+            into("native")
+        }
+    }
 }
 
 tasks.named<ProcessResources>("processTestResources") {
@@ -562,7 +636,7 @@ val windowsPortableAssemble by tasks.registering {
                 appendLine("set \"HERE=%~dp0\"")
                 appendLine("set \"RUNNER=java\"")
                 appendLine("if defined JAVA_HOME set \"RUNNER=%JAVA_HOME%\\bin\\java\"")
-                append("\"%RUNNER%\" -Xms64m -Xmx768m -XX:MaxDirectMemorySize=128m -XX:ReservedCodeCacheSize=128m -XX:MaxMetaspaceSize=256m -XX:+UseG1GC -XX:ParallelGCThreads=4 -XX:ConcGCThreads=2 -XX:+ExplicitGCInvokesConcurrent -XX:+UseStringDeduplication -XX:G1PeriodicGCInterval=60000 -XX:G1PeriodicGCSystemLoadThreshold=0.35 -XX:MinHeapFreeRatio=20 -XX:MaxHeapFreeRatio=50 -XX:SoftRefLRUPolicyMSPerMB=50 -Dorg.bytedeco.javacpp.maxphysicalbytes=0 -Dorg.bytedeco.javacpp.maxbytes=256M -Dskiko.gpu.resourceCacheLimit=192M -Djavax.accessibility.assistive_technologies= -Dbitchord.version=$version -Dbitchord.distribution=portable")
+                append("\"%RUNNER%\" -Xms96m -Xmx576m -XX:MaxDirectMemorySize=96m -XX:ReservedCodeCacheSize=96m -XX:MaxMetaspaceSize=192m -XX:+UseG1GC -XX:ParallelGCThreads=4 -XX:ConcGCThreads=2 -XX:MaxGCPauseMillis=20 -XX:+ExplicitGCInvokesConcurrent -XX:+UseStringDeduplication -XX:G1PeriodicGCInterval=30000 -XX:G1PeriodicGCSystemLoadThreshold=0.50 -XX:MinHeapFreeRatio=15 -XX:MaxHeapFreeRatio=35 -XX:SoftRefLRUPolicyMSPerMB=50 -Dorg.bytedeco.javacpp.maxphysicalbytes=0 -Dorg.bytedeco.javacpp.maxbytes=192M -Dskiko.gpu.resourceCacheLimit=96M -Djavax.accessibility.assistive_technologies= -Dbitchord.version=$version -Dbitchord.distribution=portable")
                 if (moduleIndex.isNotBlank()) append(" -Dbitchord.module.index=$moduleIndex")
                 if (lastfmKey.isNotBlank() && lastfmSharedSecret.isNotBlank()) {
                     append(" -Dbitchord.lastfm.key=$lastfmKey -Dbitchord.lastfm.secret=$lastfmSharedSecret")
@@ -643,18 +717,19 @@ compose.desktop {
         // stall. Pin the whole app to IPv4 so resolve and fetch agree.
         jvmArgs("-Djava.net.preferIPv4Stack=true")
         jvmArgs(
-            "-XX:MaxDirectMemorySize=128m",
-            "-XX:ReservedCodeCacheSize=128m",
-            "-XX:MaxMetaspaceSize=256m",
+            "-XX:MaxDirectMemorySize=96m",
+            "-XX:ReservedCodeCacheSize=96m",
+            "-XX:MaxMetaspaceSize=192m",
             "-XX:+UseG1GC",
             "-XX:ParallelGCThreads=4",
             "-XX:ConcGCThreads=2",
+            "-XX:MaxGCPauseMillis=20",
             "-XX:+ExplicitGCInvokesConcurrent",
             "-XX:+UseStringDeduplication",
-            "-XX:G1PeriodicGCInterval=60000",
-            "-XX:G1PeriodicGCSystemLoadThreshold=0.35",
-            "-XX:MinHeapFreeRatio=20",
-            "-XX:MaxHeapFreeRatio=50",
+            "-XX:G1PeriodicGCInterval=30000",
+            "-XX:G1PeriodicGCSystemLoadThreshold=0.50",
+            "-XX:MinHeapFreeRatio=15",
+            "-XX:MaxHeapFreeRatio=35",
             "-XX:SoftRefLRUPolicyMSPerMB=50",
             // JavaCPP defaults maxPhysicalBytes to 2x -Xmx (1 GiB) and checks the entire OS
             // process Working Set/RSS (JVM + Skia/GPU driver + WebKit + ONNX + FFmpeg). On
@@ -663,10 +738,10 @@ compose.desktop {
             // Disable the whole-process RSS kill-switch while still capping JavaCPP's own native
             // allocations via maxbytes.
             "-Dorg.bytedeco.javacpp.maxphysicalbytes=0",
-            "-Dorg.bytedeco.javacpp.maxbytes=256M",
-            // Cap Skia's GPU texture/surface cache so discrete GPUs and HiDPI displays
-            // have enough room for Haze + video frames without evicting textures every frame.
-            "-Dskiko.gpu.resourceCacheLimit=192M",
+            "-Dorg.bytedeco.javacpp.maxbytes=192M",
+            // Cap Skia's GPU texture/surface cache to keep VRAM/RSS bounded on HiDPI displays
+            // while retaining enough room for glass/backdrop surfaces and video frames.
+            "-Dskiko.gpu.resourceCacheLimit=96M",
         )
         // An explicit empty value stops AWT reading ~/.accessibility.properties. The bundled runtime has no
         // jdk.accessibility, so a file naming AccessBridge crashes the Swing timer thread at startup.

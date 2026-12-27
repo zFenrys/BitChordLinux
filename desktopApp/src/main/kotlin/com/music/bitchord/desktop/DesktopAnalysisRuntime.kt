@@ -2,12 +2,18 @@ package com.music.bitchord.desktop
 
 import com.music.bitchord.playback.smart.AnalysisLog
 import com.music.bitchord.playback.smart.NativeAnalysisLibrary
+import com.music.bitchord.playback.smart.OnnxRuntimeConfig
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.FileTime
 
 /** Unpacks what the analyser needs out of the jar, once per install. */
 internal object DesktopAnalysisRuntime {
+
+    private val nativeLoadLock = Any()
+    private val loadedNatives = mutableSetOf<String>()
 
     /** Where unpacked resources live, alongside the desktop log. */
     private val home: Path by lazy {
@@ -24,10 +30,14 @@ internal object DesktopAnalysisRuntime {
     /** True once the native analyser is loaded and usable. */
     val available: Boolean get() = ensureStarted().let { NativeAnalysisLibrary.available }
 
-    fun ensureStarted() { installation.value }
+    fun ensureStarted() {
+        installation.value
+        ensureDirectMlLoaded()
+    }
 
     private val installation = lazy {
         val started = System.nanoTime()
+        OnnxRuntimeConfig.desktopAccelerated = true
         AnalysisLog.install { message, error ->
             DesktopTrackLog.log(
                 when {
@@ -70,8 +80,27 @@ internal object DesktopAnalysisRuntime {
      * that knows where the jar keeps them.
      */
     fun loadNative(name: String) {
-        val fileName = System.mapLibraryName(name)
-        System.load(unpack("/native/$fileName", fileName).toString())
+        synchronized(nativeLoadLock) {
+            if (name in loadedNatives) return
+            val fileName = System.mapLibraryName(name)
+            System.load(unpack("/native/$fileName", fileName).toString())
+            loadedNatives += name
+        }
+    }
+
+    /** Preloads bundled DirectML.dll on Windows before ONNX Runtime initializes its providers. */
+    fun ensureDirectMlLoaded() {
+        if (!DesktopPlatform.isWindows) return
+        synchronized(nativeLoadLock) {
+            if ("DirectML" in loadedNatives) return
+            if (javaClass.getResourceAsStream("/native/DirectML.dll") == null) return
+            runCatching {
+                System.load(unpack("/native/DirectML.dll", "DirectML.dll").toString())
+                loadedNatives += "DirectML"
+            }.onFailure {
+                DesktopTrackLog.log("DirectML preload unavailable: ${it.message}")
+            }
+        }
     }
 
     /** The absolute path of a model, unpacked on first use. */
@@ -98,9 +127,26 @@ internal object DesktopAnalysisRuntime {
             ) {
                 return target
             }
-            val partial = home.resolve("$name.partial")
-            Files.copy(input, partial, StandardCopyOption.REPLACE_EXISTING)
-            Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING)
+            val partial = Files.createTempFile(home, "$name.", ".partial")
+            try {
+                Files.copy(input, partial, StandardCopyOption.REPLACE_EXISTING)
+                try {
+                    Files.move(partial, target, StandardCopyOption.REPLACE_EXISTING)
+                } catch (e: IOException) {
+                    if (Files.exists(target) && expected > 0 && Files.size(target) == expected) {
+                        return target
+                    }
+                    throw e
+                }
+                runCatching {
+                    Files.setLastModifiedTime(
+                        target,
+                        FileTime.fromMillis(maxOf(System.currentTimeMillis(), builtAt)),
+                    )
+                }
+            } finally {
+                runCatching { Files.deleteIfExists(partial) }
+            }
         }
         return target
     }

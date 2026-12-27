@@ -77,11 +77,13 @@ internal fun DesktopAudioOutputButton(
     iconSize: Dp = 18.dp,
     tint: Color = DesktopSecondary,
     interactive: Boolean = true,
+    active: Boolean = false,
 ) {
     val output = rememberAudioOutputGlyph(DesktopPlayerHost)
     val glyph: @Composable () -> Unit = {
+        val icon = if (active && output.icon == BitChordIcons.AirPlay) DesktopIcons.Audio.AirPlayFilled else output.icon
         Icon(
-            output.icon,
+            icon,
             if (interactive) DesktopStrings["audio_output", "Audio output"] else null,
             tint = tint,
             modifier = Modifier.size(output.sizeForAirPlay(iconSize).coerceAtMost(DesktopAudioOutputButtonSize)),
@@ -134,11 +136,13 @@ internal fun DesktopAudioOutputMenu(
         onDismiss = onDismiss,
         anchor = anchor,
         maxHeight = 640.dp,
+        minWidth = 252.dp,
+        maxWidth = 284.dp,
     ) {
         Text(
             DesktopStrings["audio_output", "Audio output"],
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 14.dp, top = 10.dp, bottom = 5.dp),
-            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.fillMaxWidth().padding(start = 13.dp, end = 12.dp, top = 7.dp, bottom = 3.dp),
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp, lineHeight = 16.sp),
             fontWeight = FontWeight.SemiBold,
             color = DesktopForeground,
         )
@@ -578,7 +582,7 @@ private fun AudioOutputSectionLabel(title: String) {
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.8.sp,
         color = DesktopSecondary,
-        modifier = Modifier.padding(start = 18.dp, end = 16.dp, top = 4.dp, bottom = 3.dp),
+        modifier = Modifier.padding(start = 13.dp, end = 12.dp, top = 3.dp, bottom = 2.dp),
     )
 }
 
@@ -641,33 +645,33 @@ private fun CrossControlDeviceMenuRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .padding(horizontal = 5.dp)
+            .clip(RoundedCornerShape(8.dp))
             .background(fill)
             .hoverable(interaction)
             .semantics { this.selected = selected }
             .clickable(interactionSource = interaction, indication = null, onClick = onRowAction)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .heightIn(min = 38.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .size(30.dp)
+                .size(26.dp)
                 .clip(CircleShape)
                 .background(DesktopForeground.copy(alpha = if (selected) 0.15f else 0.075f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(DesktopIcons.Audio.Phone, null, tint = DesktopForeground.copy(alpha = 0.85f), modifier = Modifier.size(17.dp))
+            Icon(DesktopIcons.Audio.Phone, null, tint = DesktopForeground.copy(alpha = 0.85f), modifier = Modifier.size(15.dp))
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 phone.name,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 color = DesktopForeground,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             )
             Text(
@@ -679,21 +683,21 @@ private fun CrossControlDeviceMenuRow(
                 } else {
                     DesktopSecondary
                 },
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         if (selected) {
-            Icon(BitChordIcons.Check, null, tint = DesktopForeground, modifier = Modifier.size(18.dp))
+            Icon(BitChordIcons.Check, null, tint = DesktopForeground, modifier = Modifier.size(15.dp))
         } else if (actionLabel != null) {
             Box(
                 Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(DesktopForeground.copy(alpha = 0.10f))
                     .clickable(onClick = onRowAction)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
             ) {
                 Text(
                     text = actionLabel,
@@ -709,7 +713,7 @@ private fun CrossControlDeviceMenuRow(
 @Composable
 private fun AudioOutputMenuDivider() {
     HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
         color = DesktopCardEdge,
         thickness = 0.5.dp,
     )
@@ -729,8 +733,8 @@ private fun AudioOutputVolume(locked: Boolean = false) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 4.dp)
-                .heightIn(min = 40.dp)
+                .padding(horizontal = 14.dp, vertical = 2.dp)
+                .heightIn(min = 32.dp)
                 .alpha(if (locked) 0.55f else 1f),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -738,9 +742,9 @@ private fun AudioOutputVolume(locked: Boolean = false) {
                 if (locked) DesktopIcons.Settings.Lock else if (level > 0f) DesktopIcons.Audio.VolumeUp else DesktopIcons.Audio.VolumeOff,
                 contentDescription = null,
                 tint = DesktopSecondary,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(16.dp),
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
             ThinSlider(
                 value = level,
                 onValueChange = {
@@ -793,50 +797,50 @@ private fun AudioOutputMenuRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .padding(horizontal = 5.dp)
+            .clip(RoundedCornerShape(8.dp))
             .background(fill)
             .hoverable(interaction)
             .semantics { if (chosen != null) this.selected = chosen }
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .heightIn(min = 46.dp)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .heightIn(min = 36.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .size(30.dp)
+                .size(26.dp)
                 .clip(CircleShape)
                 .background(DesktopForeground.copy(alpha = if (selected) 0.15f else 0.075f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, tint = DesktopForeground.copy(alpha = 0.85f), modifier = Modifier.size(17.dp))
+            Icon(icon, null, tint = DesktopForeground.copy(alpha = 0.85f), modifier = Modifier.size(15.dp))
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 name,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 color = DesktopForeground,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             )
             if (description.isNotBlank()) {
                 Text(
                     description,
                     color = DesktopSecondary,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         if (selected) {
-            Spacer(Modifier.width(8.dp))
-            Icon(BitChordIcons.Check, null, tint = DesktopForeground, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Icon(BitChordIcons.Check, null, tint = DesktopForeground, modifier = Modifier.size(15.dp))
         } else if (arrow) {
-            Icon(DesktopIcons.Navigation.ChevronRight, null, tint = DesktopSecondary, modifier = Modifier.size(17.dp))
+            Icon(DesktopIcons.Navigation.ChevronRight, null, tint = DesktopSecondary, modifier = Modifier.size(15.dp))
         }
     }
 }

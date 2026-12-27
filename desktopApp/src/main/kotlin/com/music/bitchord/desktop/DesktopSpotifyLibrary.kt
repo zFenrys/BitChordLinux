@@ -2,8 +2,9 @@ package com.music.bitchord.desktop
 
 import com.music.bitchord.ui.cursor.Button
 import com.music.bitchord.ui.cursor.OutlinedButton
-import com.music.bitchord.ui.cursor.Switch
 import com.music.bitchord.ui.cursor.TextButton
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,9 +14,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -30,12 +36,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.ui.components.DESKTOP_PAGE_GUTTER
 import com.music.bitchord.ui.screens.LibraryGridPage
 import com.music.bitchord.ui.screens.LocalDesktopIntegratedTitleBar
+import com.music.bitchord.ui.screens.LocalDesktopPageTitleTopPadding
 import com.music.bitchord.sharedui.resources.Res as SharedUiRes
 import com.music.bitchord.sharedui.resources.spotify_logo
 import org.jetbrains.compose.resources.painterResource
@@ -46,6 +58,7 @@ import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.spotify.SPOTIFY_PAGE_PREFIX
+import com.music.bitchord.desktop.icons.DesktopIcons
 import com.music.bitchord.data.spotify.SpotifyImporter
 import com.music.bitchord.data.spotify.SpotifyLibrary
 import com.music.bitchord.data.spotify.SpotifyPlaylist
@@ -64,6 +77,19 @@ internal const val SPOTIFY_SHELF = "Spotify"
 
 /** Matches looked up at once; the phone's figure, gentle enough on YouTube Music's search. */
 private const val MATCH_PARALLELISM = 4
+
+internal const val SPOTIFY_SEARCHING_MESSAGE = "Searching YouTube Music for this track…"
+
+internal fun spotifyFindingMessage(title: String): String = "Finding $title on YouTube Music…"
+
+internal fun isSpotifySearchProgressMessage(message: String?): Boolean =
+    message == SPOTIFY_SEARCHING_MESSAGE ||
+        (message?.startsWith("Finding ") == true && message.endsWith(" on YouTube Music…"))
+
+internal fun shouldStartResolvedSpotifyPlayback(
+    requestGenerationAtTap: Long,
+    currentPlaybackGeneration: Long,
+): Boolean = requestGenerationAtTap == currentPlaybackGeneration
 
 /** A card on the Spotify grid, opening a [DesktopCollection] of its tracks. */
 internal fun SpotifyPlaylist.toShelfItem() = ShelfItem(
@@ -151,7 +177,9 @@ internal suspend fun loadSpotifyPlaylist(
         launch {
             gate.withPermit {
                 if (!isOpen()) return@withPermit
-                val match = runCatching { SpotifyImporter.matchTrack(track) }.getOrNull()
+                val match = runCatching {
+                    SpotifyImporter.matchTrack(track, DesktopSpotifyImportPrefs.languagePreference)
+                }.getOrNull()
                 val row = match?.copy(thumbnailUrl = match.thumbnailUrl ?: track.imageUrl)
                     ?: track.asPendingSong().copy(videoId = SPOTIFY_MISSING_PREFIX + track.id)
                 update { page ->
@@ -187,14 +215,19 @@ internal fun DesktopSpotifyLibraryPage(
 ) {
     var showImport by remember { mutableStateOf(false) }
     val integratedTitleBar = LocalDesktopIntegratedTitleBar.current
+    val linuxImmersive = LocalDesktopLinuxImmersive.current
+    val linuxHeaderActive = linuxImmersive.active && !linuxImmersive.legacyTopBar
     Column(Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(
-                start = DESKTOP_PAGE_GUTTER,
-                end = DESKTOP_PAGE_GUTTER,
-                top = if (integratedTitleBar) 0.dp else 16.dp,
-                bottom = if (integratedTitleBar) 12.dp else 16.dp,
-            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (linuxHeaderActive) Modifier.heightIn(min = linuxImmersive.titleBarHeight) else Modifier)
+                .padding(
+                    start = DESKTOP_PAGE_GUTTER + if (linuxHeaderActive) linuxImmersive.contentLeadingInset else 0.dp,
+                    end = DESKTOP_PAGE_GUTTER + if (linuxHeaderActive) linuxImmersive.pageTrailingInset else 0.dp,
+                    top = if (linuxHeaderActive) 0.dp else LocalDesktopPageTitleTopPadding.current,
+                    bottom = if (integratedTitleBar) 12.dp else if (linuxHeaderActive) 8.dp else 16.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -202,17 +235,22 @@ internal fun DesktopSpotifyLibraryPage(
                 painter = painterResource(SharedUiRes.drawable.spotify_logo),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(28.dp),
             )
             Text("Spotify", style = MaterialTheme.typography.headlineLarge)
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = { showImport = true }) { Text("Import playlist") }
-            TextButton(onClick = onManageAccount) {
-                Text("Account & integrations")
-            }
-            if (connected) {
-                TextButton(onClick = onRetry, enabled = !loading) {
-                    Text(if (loading) "Refreshing..." else "Refresh")
+            Row(
+                modifier = Modifier.registerTitleBarInteractive("spotify_header_actions"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = { showImport = true }) { Text("Import playlist") }
+                TextButton(onClick = onManageAccount) {
+                    Text("Account & integrations")
+                }
+                if (connected) {
+                    TextButton(onClick = onRetry, enabled = !loading) {
+                        Text(if (loading) "Refreshing..." else "Refresh")
+                    }
                 }
             }
         }
@@ -271,6 +309,97 @@ internal fun DesktopSpotifyLibraryPage(
     }
 }
 
+private const val LOCAL_PLAYLIST_ITEM_PREFIX = "local-playlist:"
+
+@Composable
+internal fun DesktopAllPlaylistsPage(
+    accountPlaylists: List<ShelfItem>,
+    localPlaylists: List<DesktopPlaylist>,
+    loading: Boolean,
+    gridState: LazyGridState,
+    contentPadding: PaddingValues,
+    onNewPlaylist: () -> Unit,
+    onImportSpotifyPlaylist: () -> Unit,
+    onReload: () -> Unit,
+    onOpenAccountPlaylist: (ShelfItem) -> Unit,
+    onOpenLocalPlaylist: (DesktopPlaylist) -> Unit,
+) {
+    val integratedTitleBar = LocalDesktopIntegratedTitleBar.current
+    val linuxImmersive = LocalDesktopLinuxImmersive.current
+    val linuxHeaderActive = linuxImmersive.active && !linuxImmersive.legacyTopBar
+    val combinedItems = remember(accountPlaylists, localPlaylists) {
+        accountPlaylists + localPlaylists.map { playlist ->
+            ShelfItem(
+                title = playlist.title,
+                subtitle = "${playlist.songs.size} ${if (playlist.songs.size == 1) "song" else "songs"}",
+                thumbnailUrl = playlist.songs.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
+                videoId = null,
+                browseId = LOCAL_PLAYLIST_ITEM_PREFIX + playlist.id,
+            )
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (linuxHeaderActive) Modifier.heightIn(min = linuxImmersive.titleBarHeight) else Modifier)
+                .padding(
+                    start = DESKTOP_PAGE_GUTTER + if (linuxHeaderActive) linuxImmersive.contentLeadingInset else 0.dp,
+                    end = DESKTOP_PAGE_GUTTER + if (linuxHeaderActive) linuxImmersive.pageTrailingInset else 0.dp,
+                    top = if (linuxHeaderActive) 0.dp else LocalDesktopPageTitleTopPadding.current,
+                    bottom = if (integratedTitleBar) 12.dp else if (linuxHeaderActive) 8.dp else 16.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = DesktopIcons.Navigation.AllPlaylistsGrid,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(28.dp),
+            )
+            Text("All Playlists", style = MaterialTheme.typography.headlineLarge)
+            Spacer(Modifier.weight(1f))
+            Row(
+                modifier = Modifier.registerTitleBarInteractive("all_playlists_header_actions"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onNewPlaylist) { Text("New playlist") }
+                TextButton(onClick = onImportSpotifyPlaylist) { Text("Import Spotify") }
+                TextButton(onClick = onReload, enabled = !loading) {
+                    Text(if (loading) "Refreshing..." else "Refresh")
+                }
+            }
+        }
+        when {
+            loading && combinedItems.isEmpty() -> Box(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator()
+            }
+            else -> LibraryGridPage(
+                shelf = HomeShelf("Playlists", combinedItems),
+                gridState = gridState,
+                onItemClick = { item ->
+                    val browseId = item.browseId
+                    val local = if (browseId != null && browseId.startsWith(LOCAL_PLAYLIST_ITEM_PREFIX)) {
+                        localPlaylists.firstOrNull { it.id == browseId.removePrefix(LOCAL_PLAYLIST_ITEM_PREFIX) }
+                    } else {
+                        null
+                    }
+                    if (local != null) onOpenLocalPlaylist(local) else onOpenAccountPlaylist(item)
+                },
+                onItemLongPress = {},
+                contentPadding = contentPadding,
+                modifier = Modifier.weight(1f),
+                onNewPlaylist = onNewPlaylist,
+                onImportSpotifyPlaylist = onImportSpotifyPlaylist,
+            )
+        }
+    }
+}
+
 /**
  * Shared import dialog for Spotify and Library entry points. It owns a single import
  * session and prevents dismissal while an account/local playlist is being written.
@@ -314,24 +443,92 @@ internal fun DesktopSpotifyImportDialog(
         }
     }
 
-    DesktopDialogFrame(onDismiss = { if (!importBusy) onDismiss() }) {
-        DesktopDialogHeading(
-            title = "Import Spotify playlist",
-            subtitle = "Paste a Spotify playlist link or Spotify URI. Songs will be matched on YouTube Music.",
+    DesktopMinimalGlassDialogFrame(
+        onDismiss = onDismiss,
+        canDismiss = { !importBusy },
+        maxWidth = 368.dp,
+    ) { requestDismiss ->
+        Text(
+            "Import Spotify playlist",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = DesktopForeground,
         )
-        Spacer(Modifier.height(16.dp))
-        DesktopDialogField(
-            value = importUrl,
-            onValueChange = { importUrl = it; importError = null; importResult = null },
-            placeholder = "Spotify playlist URL",
-            enabled = !importBusy,
-            onSubmit = startImport,
-            modifier = Modifier.focusRequester(focusRequester),
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Paste a Spotify playlist link or Spotify URI. Songs will be matched on YouTube Music.",
+            style = MaterialTheme.typography.bodySmall,
+            color = DesktopForeground.copy(alpha = 0.78f),
         )
+        Spacer(Modifier.height(14.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (DesktopTheme.isDark) Color.Black.copy(alpha = 0.34f)
+                    else DesktopForeground.copy(alpha = 0.08f),
+                )
+                .border(0.5.dp, DesktopForeground.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            if (importUrl.isEmpty()) {
+                Text(
+                    "Spotify playlist URL",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = DesktopForeground.copy(alpha = 0.62f),
+                )
+            }
+            BasicTextField(
+                value = importUrl,
+                onValueChange = { importUrl = it; importError = null; importResult = null },
+                enabled = !importBusy,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = DesktopForeground),
+                cursorBrush = SolidColor(DesktopAccent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { startImport() }),
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        var langPref by remember { mutableStateOf(DesktopSpotifyImportPrefs.languagePreference) }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (DesktopTheme.isDark) Color.Black.copy(alpha = 0.34f)
+                    else DesktopForeground.copy(alpha = 0.08f),
+                )
+                .border(0.5.dp, DesktopForeground.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            if (langPref.isEmpty()) {
+                Text(
+                    DesktopStrings["spotify_import_language_hint", "Language preference (optional, e.g. Korean, Indonesian)"],
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = DesktopForeground.copy(alpha = 0.62f),
+                )
+            }
+            BasicTextField(
+                value = langPref,
+                onValueChange = {
+                    langPref = it
+                    DesktopSpotifyImportPrefs.languagePreference = it
+                },
+                enabled = !importBusy,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = DesktopForeground),
+                cursorBrush = SolidColor(DesktopAccent),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         Spacer(Modifier.height(12.dp))
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
                 "Save to YouTube Music account",
@@ -339,15 +536,16 @@ internal fun DesktopSpotifyImportDialog(
                 color = DesktopForeground,
                 modifier = Modifier.weight(1f),
             )
-            Switch(
+            DesktopSettingsSwitch(
                 checked = importToAccount,
                 onCheckedChange = { importToAccount = it },
                 enabled = !importBusy,
+                label = "Save to YouTube Music account",
             )
         }
         if (importBusy) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().padding(top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -355,7 +553,7 @@ internal fun DesktopSpotifyImportDialog(
                 Text(
                     importProgress.ifBlank { "Importing…" },
                     style = MaterialTheme.typography.bodySmall,
-                    color = DesktopSecondary,
+                    color = DesktopForeground.copy(alpha = 0.78f),
                 )
             }
         }
@@ -364,7 +562,7 @@ internal fun DesktopSpotifyImportDialog(
                 it,
                 style = MaterialTheme.typography.bodySmall,
                 color = DesktopDestructive,
-                modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 8.dp),
+                modifier = Modifier.padding(top = 10.dp),
             )
         }
         importResult?.let {
@@ -372,17 +570,26 @@ internal fun DesktopSpotifyImportDialog(
                 it,
                 style = MaterialTheme.typography.bodySmall,
                 color = DesktopAccent,
-                modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 8.dp),
+                modifier = Modifier.padding(top = 10.dp),
             )
         }
-        Spacer(Modifier.height(6.dp))
-        DesktopDialogButtons(
-            busy = false,
+        Spacer(Modifier.height(16.dp))
+        DesktopMinimalGlassDialogButtons(
+            busy = importBusy,
             confirmLabel = "Import",
             confirmEnabled = canImport,
-            dismissLabel = "Close",
+            dismissLabel = DesktopStrings["cancel", "Cancel"],
             onConfirm = startImport,
-            onDismiss = { if (!importBusy) onDismiss() },
+            onDismiss = requestDismiss,
         )
     }
+}
+
+internal object DesktopSpotifyImportPrefs {
+    private const val KEY = "spotify_import_language_pref"
+    private val persistence = DesktopPersistence()
+
+    var languagePreference: String
+        get() = persistence.string(KEY, "")
+        set(value) { persistence.saveString(KEY, value.trim()) }
 }

@@ -83,17 +83,33 @@ internal val LocalDesktopSettingsBack = staticCompositionLocalOf<(() -> Unit)?> 
 @Composable
 internal fun DesktopSettingsPageTitle(title: String) {
     val onBack = LocalDesktopSettingsBack.current
+    val linuxImmersive = LocalDesktopLinuxImmersive.current
+    val linuxHeaderActive = linuxImmersive.active && !linuxImmersive.legacyTopBar
+    val (extraStart, extraEnd) = LocalDesktopSettingsTitleInsets.current
     Row(
-        Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 14.dp),
+        Modifier
+            .fillMaxWidth()
+            .then(if (linuxHeaderActive) Modifier.heightIn(min = linuxImmersive.titleBarHeight) else Modifier)
+            .padding(
+                start = extraStart,
+                end = extraEnd,
+                top = if (linuxHeaderActive) 0.dp else 14.dp,
+                bottom = if (linuxHeaderActive) 6.dp else 14.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) {
-            IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .size(if (linuxHeaderActive) 34.dp else 40.dp)
+                    .registerTitleBarInteractive("settings_back"),
+            ) {
                 Icon(
                     DesktopIcons.Navigation.ArrowBack,
                     contentDescription = DesktopStrings["back", "Back"],
                     tint = DesktopForeground,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(if (linuxHeaderActive) 20.dp else 22.dp),
                 )
             }
         }
@@ -101,9 +117,9 @@ internal fun DesktopSettingsPageTitle(title: String) {
             title,
             color = DesktopForeground,
             style = MaterialTheme.typography.displayLarge.copy(
-                fontSize = 34.sp,
-                lineHeight = 40.sp,
-                fontWeight = FontWeight.W800,
+                fontSize = if (linuxHeaderActive) 24.sp else 34.sp,
+                lineHeight = if (linuxHeaderActive) 30.sp else 40.sp,
+                fontWeight = if (linuxHeaderActive) FontWeight.Bold else FontWeight.W800,
                 letterSpacing = if (DesktopFontSettings.mode == DesktopFontMode.DEFAULT) (-0.5).sp else (-0.8).sp,
             ),
             modifier = Modifier.padding(start = 4.dp).semantics { heading() },
@@ -163,6 +179,7 @@ internal fun DesktopSettingsRow(
     title: String,
     subtitle: String? = null,
     icon: ImageVector? = null,
+    badge: String? = null,
     value: String? = null,
     enabled: Boolean = true,
     checked: Boolean? = null,
@@ -199,7 +216,23 @@ internal fun DesktopSettingsRow(
             Spacer(Modifier.width(GlyphGap))
         }
         Column(Modifier.weight(1f)) {
-            Text(title, color = DesktopForeground, style = MaterialTheme.typography.bodyLarge)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(title, color = DesktopForeground, style = MaterialTheme.typography.bodyLarge)
+                if (!badge.isNullOrBlank()) {
+                    Text(
+                        badge,
+                        color = DesktopSecondary,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(DesktopForeground.copy(alpha = 0.1f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
             if (!subtitle.isNullOrBlank()) {
                 Text(subtitle, color = DesktopSecondary, style = MaterialTheme.typography.bodyMedium)
             }
@@ -261,14 +294,14 @@ internal fun DesktopSettingsSwitch(
     )
     val dark = DesktopTheme.isDark
     val track by animateColorAsState(
-        if (checked) Color(if (dark) 0xFF30D158 else 0xFF34C759).copy(alpha = trackOpacity)
+        if (checked) DesktopTheme.palette.switchAccent.copy(alpha = trackOpacity)
         else Color(0xFF8E8E93).copy(alpha = (if (dark) 0.36f else 0.22f) * trackOpacity),
         animationSpec = if (reduceMotion) snap() else spring(),
         label = "Settings switch track",
     )
     val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val input = if (onCheckedChange == null) Modifier else Modifier
-        .settingsInteraction(interaction, enabled)
+        .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
         .toggleable(
             value = checked, enabled = enabled, role = Role.Switch,
             interactionSource = interaction, indication = null, onValueChange = onCheckedChange,
@@ -382,9 +415,10 @@ internal class DesktopSettingsRows(private val query: DesktopSettingsQuery, priv
         checked: Boolean,
         onCheckedChange: (Boolean) -> Unit,
         icon: ImageVector? = null,
+        badge: String? = null,
         enabled: Boolean = true,
-    ) = row(title, subtitle, icon = icon != null) {
-        DesktopSettingsRow(title, subtitle, icon = icon, enabled = enabled, checked = checked, onClick = { onCheckedChange(!checked) })
+    ) = row(title, subtitle, badge, icon = icon != null) {
+        DesktopSettingsRow(title, subtitle, icon = icon, badge = badge, enabled = enabled, checked = checked, onClick = { onCheckedChange(!checked) })
     }
 
     fun navigationRow(title: String, subtitle: String?, onClick: () -> Unit) =

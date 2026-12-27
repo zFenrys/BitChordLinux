@@ -78,7 +78,7 @@ internal fun DesktopLastfmLoginDialog(onDismiss: () -> Unit) {
         }
     }
 
-    DesktopDialogPanel(onDismiss = onDismiss, maxWidth = 380) {
+    DesktopDialogPanel(onDismiss = onDismiss, maxWidth = 368) {
         DialogHeading(
             title = DesktopStrings["d_sign_in_to_last_fm", "Sign in to Last.fm"],
             message = error ?: "Your password is sent to Last.fm once and never stored.",
@@ -106,6 +106,104 @@ internal fun DesktopLastfmLoginDialog(onDismiss: () -> Unit) {
             confirmEnabled = !busy && username.isNotBlank() && password.isNotBlank(),
             busy = busy,
             onConfirm = ::submit,
+            onDismiss = onDismiss,
+        )
+    }
+}
+
+/**
+ * Self-hosted Resonance scrobbler configuration dialog (server URL + Bearer API key + test).
+ */
+@Composable
+internal fun DesktopResonanceDialog(onDismiss: () -> Unit) {
+    val stored = remember { DesktopResonanceManager.config.value }
+    var server by remember { mutableStateOf(stored.server) }
+    var username by remember { mutableStateOf(stored.username) }
+    var apiKey by remember { mutableStateOf(stored.apiKey) }
+    var status by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var testing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun save() {
+        DesktopResonanceManager.save(
+            DesktopResonanceManager.Config(
+                server = DesktopResonanceManager.normalizeServer(server),
+                username = username.trim(),
+                apiKey = apiKey.trim(),
+                thresholdPercent = stored.thresholdPercent,
+            ),
+        )
+        onDismiss()
+    }
+
+    DesktopDialogPanel(onDismiss = onDismiss, maxWidth = 392) {
+        DialogHeading(
+            title = "Resonance",
+            message = status?.first ?: "Connect your self-hosted Resonance scrobbler. Failed listens retry via the offline outbox.",
+            isError = status?.second == false,
+        )
+        DialogField(
+            value = server,
+            onValueChange = { server = it; status = null },
+            placeholder = "https://resonance.example.com",
+            enabled = !testing,
+            imeAction = ImeAction.Next,
+        )
+        Spacer(Modifier.height(8.dp))
+        DialogField(
+            value = username,
+            onValueChange = { username = it; status = null },
+            placeholder = "Username",
+            enabled = !testing,
+            imeAction = ImeAction.Next,
+        )
+        Spacer(Modifier.height(8.dp))
+        DialogField(
+            value = apiKey,
+            onValueChange = { apiKey = it; status = null },
+            placeholder = "Bearer API key",
+            enabled = !testing,
+            isPassword = true,
+            onSubmit = { if (server.isNotBlank() && username.isNotBlank() && apiKey.isNotBlank()) save() },
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TextButton(
+                onClick = {
+                    val cfg = DesktopResonanceManager.Config(
+                        server = DesktopResonanceManager.normalizeServer(server),
+                        username = username.trim(),
+                        apiKey = apiKey.trim(),
+                        thresholdPercent = stored.thresholdPercent,
+                    )
+                    testing = true
+                    status = null
+                    scope.launch {
+                        val ok = DesktopResonanceManager.checkCredentials(cfg)
+                        testing = false
+                        status = (if (ok) "Connected to Resonance" else "Connection failed") to ok
+                    }
+                },
+                enabled = !testing && server.isNotBlank() && username.isNotBlank() && apiKey.isNotBlank(),
+            ) {
+                Text(if (testing) "Testing…" else "Test", color = DesktopAccent)
+            }
+            if (stored.server.isNotBlank()) {
+                TextButton(onClick = {
+                    DesktopResonanceManager.save(DesktopResonanceManager.Config())
+                    onDismiss()
+                }) {
+                    Text("Disconnect", color = DesktopDestructive)
+                }
+            }
+        }
+        DialogActions(
+            confirm = "Save",
+            confirmEnabled = !testing && server.isNotBlank() && username.isNotBlank() && apiKey.isNotBlank(),
+            busy = testing,
+            onConfirm = ::save,
             onDismiss = onDismiss,
         )
     }
@@ -236,7 +334,7 @@ internal fun DesktopListenBrainzTokenDialog(onDismiss: () -> Unit) {
         onDismiss()
     }
 
-    DesktopDialogPanel(onDismiss = onDismiss, maxWidth = 380) {
+    DesktopDialogPanel(onDismiss = onDismiss, maxWidth = 368) {
         DialogHeading(
             title = DesktopStrings["listenbrainz_token", "ListenBrainz token"],
             message = DesktopStrings["d_found_on_your_listenbrainz_profile_under_settings", "Found on your ListenBrainz profile, under Settings."],
@@ -283,7 +381,7 @@ private fun DialogHeading(title: String?, message: String, isError: Boolean = fa
             message,
             modifier = Modifier.padding(top = 6.dp),
             style = MaterialTheme.typography.bodySmall,
-            color = if (isError) DesktopDestructive else DesktopSecondary,
+            color = if (isError) DesktopDestructive else DesktopForeground.copy(alpha = 0.78f),
             textAlign = TextAlign.Start,
         )
     }
@@ -301,41 +399,17 @@ private fun DialogField(
     imeAction: ImeAction = ImeAction.Done,
     onSubmit: () -> Unit = {},
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = panelInset(22.dp))
-            .clip(RoundedCornerShape(11.dp))
-            .background(DesktopForeground.copy(alpha = if (enabled) 0.08f else 0.04f))
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) {
-                Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = DesktopSecondary)
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                enabled = enabled,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = DesktopForeground),
-                cursorBrush = SolidColor(DesktopAccent),
-                visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = KeyboardOptions(imeAction = imeAction),
-                keyboardActions = KeyboardActions(onDone = { onSubmit() }),
-                modifier = modifier.fillMaxWidth(),
-            )
-        }
-        if (value.isNotEmpty() && enabled) {
-            Box(
-                Modifier.size(26.dp).clip(CircleShape).clickable { onValueChange("") },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(DesktopIcons.Actions.Close, DesktopStrings["clear", "Clear"], tint = DesktopSecondary, modifier = Modifier.size(16.dp))
-            }
-        }
-    }
+    DesktopDialogField(
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = placeholder,
+        modifier = modifier,
+        horizontalPadding = panelInset(22.dp),
+        enabled = enabled,
+        isPassword = isPassword,
+        imeAction = imeAction,
+        onSubmit = onSubmit,
+    )
 }
 
 @Composable
@@ -346,26 +420,13 @@ private fun DialogActions(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = panelInset(16.dp), vertical = 12.dp),
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (busy) {
-            CircularProgressIndicator(
-                color = DesktopAccent,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(16.dp).padding(end = 0.dp),
-            )
-            Spacer(Modifier.size(12.dp))
-        }
-        TextButton(onClick = onDismiss, enabled = !busy) {
-            Text(DesktopStrings["cancel", "Cancel"], color = DesktopSecondary)
-        }
-        TextButton(onClick = onConfirm, enabled = confirmEnabled) {
-            Text(confirm, color = if (confirmEnabled) DesktopAccent else DesktopSecondary)
-        }
-    }
+    DesktopDialogButtons(
+        busy = busy,
+        confirmLabel = confirm,
+        confirmEnabled = confirmEnabled,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
 }
 
 
@@ -444,7 +505,7 @@ internal fun DesktopTextValueDialog(
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
-    DesktopDialogPanel(onDismiss = onDismiss, maxWidth = 400, popup = true) {
+    DesktopDialogPanel(onDismiss = onDismiss, maxWidth = 368, popup = true) {
         DialogHeading(title = title, message = message)
         DialogField(
             value = value,

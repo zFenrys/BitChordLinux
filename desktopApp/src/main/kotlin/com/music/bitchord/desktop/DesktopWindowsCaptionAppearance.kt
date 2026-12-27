@@ -21,12 +21,17 @@ internal object DesktopWindowsCaptionAppearance {
         }.getOrNull()
     }
 
+    /** Preloads `dwmapi` off the UI thread so window attachment never stalls the EDT. */
+    fun preload() {
+        dwm
+    }
+
     private var attachedWindow: Window? = null
     private var handle: Pointer? = null
 
     fun attach(window: Window): Boolean {
         if (!DesktopPlatform.isWindows || window !is Frame || window.isUndecorated ||
-            !window.isDisplayable || !window.isOpaque || dwm == null
+            !window.isDisplayable || dwm == null
         ) return false
         val pointer = runCatching { Native.getWindowPointer(window) }.getOrNull()
             ?.takeIf { Pointer.nativeValue(it) != 0L } ?: return false

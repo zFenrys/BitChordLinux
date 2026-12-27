@@ -1,6 +1,7 @@
 package com.music.bitchord.desktop
 
 import com.music.bitchord.desktop.runtime.SharedLoadCache
+import com.music.bitchord.ui.screens.DesktopScrollInputClassifier
 import com.music.bitchord.ui.screens.DesktopSmoothScrollPhysics
 import com.music.bitchord.ui.screens.isDiscreteMouseWheelDelta
 import kotlinx.coroutines.CoroutineScope
@@ -69,6 +70,36 @@ class DesktopSmoothScrollTest {
         assertFalse(isDiscreteMouseWheelDelta(1f, 0.2f))
         // Huge synthetic test jumps pass through.
         assertFalse(isDiscreteMouseWheelDelta(0f, 1500f))
+    }
+
+    @Test
+    fun windowsScrollClassifierSmoothsWheelAndPrecisionTouchpad() {
+        val classifier = DesktopScrollInputClassifier(isWindows = true)
+
+        // Mouse wheel notches.
+        assertTrue(classifier.shouldSmoothWheel(0f, 1f, 1_000_000_000L))
+        assertTrue(classifier.shouldSmoothWheel(0f, -2f, 1_050_000_000L))
+
+        // Precision touchpad deltas, down to a single WHEEL_DELTA unit (1/120).
+        assertTrue(classifier.shouldSmoothWheel(0f, 1f / 120f, 2_000_000_000L))
+        assertTrue(classifier.shouldSmoothWheel(0f, -0.31f, 2_010_000_000L))
+        assertTrue(classifier.shouldSmoothWheel(0f, 0.5f, 2_020_000_000L))
+
+        // Horizontal, empty and huge synthetic deltas still pass through, without latching.
+        assertFalse(classifier.shouldSmoothWheel(0.4f, 0f, 3_000_000_000L))
+        assertFalse(classifier.shouldSmoothWheel(0f, 0f, 3_010_000_000L))
+        assertFalse(classifier.shouldSmoothWheel(0f, 1500f, 3_020_000_000L))
+        assertTrue(classifier.shouldSmoothWheel(0f, 0.2f, 3_030_000_000L))
+    }
+
+    @Test
+    fun nonWindowsScrollClassifierKeepsFractionalGesturesLatched() {
+        val classifier = DesktopScrollInputClassifier(isWindows = false)
+
+        assertTrue(classifier.shouldSmoothWheel(0f, 1f, 1_000_000_000L))
+        assertFalse(classifier.shouldSmoothWheel(0f, 0.2f, 2_000_000_000L))
+        assertFalse(classifier.shouldSmoothWheel(0f, 1f, 2_010_000_000L))
+        assertTrue(classifier.shouldSmoothWheel(0f, 1f, 2_500_000_000L))
     }
 
     @Test

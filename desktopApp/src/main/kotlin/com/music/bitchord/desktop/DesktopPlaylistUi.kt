@@ -1,4 +1,5 @@
 package com.music.bitchord.desktop
+import androidx.compose.ui.graphics.Color
 
 import com.music.bitchord.ui.cursor.IconButton
 import com.music.bitchord.ui.cursor.TextButton
@@ -8,6 +9,8 @@ import com.music.bitchord.desktop.icons.DesktopIcons
 import com.music.bitchord.ui.screens.desktopTopScrollFade
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,15 +54,35 @@ import com.music.bitchord.data.model.PlaylistPrivacy
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.UserPlaylist
 import com.music.bitchord.ui.icons.BitChordIcons
+import java.text.Normalizer
+import java.util.Locale
 
-/** Where a track goes: one of the account's playlists, a local one, or a new one. */
+private fun foldedPlaylistText(text: String): String =
+    Normalizer.normalize(text, Normalizer.Form.NFKD).replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT)
+
+/**
+ * Playlists whose name holds every word of [query] in any order, ignoring case and accents.
+ * Preserves the input order and returns [playlists] unchanged for a blank query.
+ */
+internal fun <T> filterPlaylists(playlists: List<T>, query: String, name: (T) -> String): List<T> {
+    val words = foldedPlaylistText(query).split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (words.isEmpty()) return playlists
+    return playlists.filter { playlist ->
+        val title = foldedPlaylistText(name(playlist))
+        words.all { it in title }
+    }
+}
+
+/** Where a track or album goes: one of the account's playlists, a local one, or a new one. */
 @Composable
 internal fun DesktopPlaylistDialog(
     song: Song?,
+    songs: List<Song> = listOfNotNull(song),
+    headerSubtitle: String? = null,
     accountPlaylists: List<UserPlaylist>,
     localPlaylists: List<DesktopPlaylist>,
     signedIn: Boolean,
-    /** Whether [song] is something YouTube can be asked to hold. */
+    /** Whether [songs] can be sent to YouTube Music. */
     canUseAccount: Boolean,
     busy: Boolean,
     error: String?,
@@ -68,24 +91,33 @@ internal fun DesktopPlaylistDialog(
     onCreate: (String, PlaylistPrivacy) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var creating by remember { mutableStateOf(song == null) }
+    var creating by remember { mutableStateOf(songs.isEmpty()) }
+    var query by remember { mutableStateOf("") }
     val playlistListState = rememberLazyListState()
 
-    DesktopDialogFrame(onDismiss = onDismiss) {
-        if (creating) {
+    if (creating) {
+        DesktopMinimalGlassDialogFrame(
+            onDismiss = onDismiss,
+            canDismiss = { !busy },
+            maxWidth = 356.dp,
+        ) { requestDismiss ->
             NewPlaylistForm(
                 // Nowhere to go back to when the dialog opened onto the form; its own dismiss is
                 // the way out.
-                onBack = if (song == null) null else ({ creating = false }),
+                onBack = if (songs.isEmpty()) null else ({ creating = false }),
                 signedIn = signedIn && canUseAccount,
                 busy = busy,
                 error = error,
                 onCreate = onCreate,
+                onDismiss = requestDismiss,
             )
-            return@DesktopDialogFrame
         }
+        return
+    }
 
-        DesktopDialogHeading("Add to playlist", song?.let { "${it.title} — ${it.artist}" }.orEmpty())
+    DesktopDialogFrame(onDismiss = onDismiss) {
+
+        DesktopDialogHeading("Add to playlist", headerSubtitle ?: song?.let { "${it.title} — ${it.artist}" }.orEmpty())
         error?.let { DesktopDialogError(it) }
         DialogAction(BitChordIcons.Plus, "New playlist", enabled = !busy) { creating = true }
 
@@ -117,37 +149,97 @@ internal fun DesktopPlaylistDialog(
                 color = DesktopSecondary,
                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 14.dp),
             )
-            else -> LazyColumn(
-                state = playlistListState,
-                modifier = Modifier.heightIn(max = 320.dp).desktopTopScrollFade(playlistListState),
-            ) {
-                if (account.isNotEmpty()) {
-                    item(key = "heading:account") { DesktopDialogSectionHeading("On your account") }
-                    items(account.size, key = { account[it].playlistId }) { index ->
-                        val playlist = account[index]
-                        DialogAction(
-                            BitChordIcons.Queue,
-                            playlist.title,
-                            subtitle = playlist.subtitle,
-                            enabled = !busy,
-                        ) { onPickAccount(playlist) }
-                    }
-                }
-                if (localPlaylists.isNotEmpty()) {
-                    item(key = "heading:local") { DesktopDialogSectionHeading("On this computer") }
-                    items(localPlaylists.size, key = { localPlaylists[it].id }) { index ->
-                        val playlist = localPlaylists[index]
-                        DialogAction(
-                            BitChordIcons.Queue,
-                            playlist.title,
-                            subtitle = "${playlist.songs.size} songs",
-                            enabled = !busy,
-                        ) { onPickLocal(playlist) }
+            else -> {
+                PlaylistSearchField(query = query, onQueryChange = { query = it })
+                val shownAccount = remember(account, query) { filterPlaylists(account, query) { it.title } }
+                val shownLocal = remember(localPlaylists, query) { filterPlaylists(localPlaylists, query) { it.title } }
+                if (shownAccount.isEmpty() && shownLocal.isEmpty() && query.isNotBlank()) {
+                    Text(
+                        "No playlists match \u201C${query.trim()}\u201D",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DesktopSecondary,
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 14.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        state = playlistListState,
+                        modifier = Modifier.heightIn(max = 320.dp).desktopTopScrollFade(playlistListState),
+                    ) {
+                        if (shownAccount.isNotEmpty()) {
+                            item(key = "heading:account") { DesktopDialogSectionHeading("On your account") }
+                            items(shownAccount.size, key = { shownAccount[it].playlistId }) { index ->
+                                val playlist = shownAccount[index]
+                                DialogAction(
+                                    BitChordIcons.Queue,
+                                    playlist.title,
+                                    subtitle = playlist.subtitle,
+                                    thumbnailUrl = playlist.thumbnailUrl,
+                                    enabled = !busy,
+                                ) { onPickAccount(playlist) }
+                            }
+                        }
+                        if (shownLocal.isNotEmpty()) {
+                            item(key = "heading:local") { DesktopDialogSectionHeading("On this computer") }
+                            items(shownLocal.size, key = { shownLocal[it].id }) { index ->
+                                val playlist = shownLocal[index]
+                                DialogAction(
+                                    BitChordIcons.Queue,
+                                    playlist.title,
+                                    subtitle = "${playlist.songs.size} songs",
+                                    thumbnailUrl = playlist.songs.firstOrNull()?.thumbnailUrl,
+                                    enabled = !busy,
+                                ) { onPickLocal(playlist) }
+                            }
+                        }
                     }
                 }
             }
         }
         Spacer(Modifier.height(6.dp))
+    }
+}
+
+/** Find a playlist: the search box over the picker's list. */
+@Composable
+private fun PlaylistSearchField(query: String, onQueryChange: (String) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 22.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(DesktopForeground.copy(alpha = 0.08f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            BitChordIcons.Search,
+            contentDescription = null,
+            tint = DesktopSecondary,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f)) {
+            if (query.isEmpty()) {
+                Text("Find a playlist", style = MaterialTheme.typography.bodyMedium, color = DesktopSecondary)
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = DesktopForeground),
+                cursorBrush = SolidColor(DesktopAccent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (query.isNotEmpty()) {
+            Box(
+                Modifier.size(22.dp).clip(CircleShape).clickable { onQueryChange("") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(DesktopIcons.Actions.Close, "Clear search", tint = DesktopSecondary, modifier = Modifier.size(15.dp))
+            }
+        }
     }
 }
 
@@ -159,6 +251,7 @@ private fun NewPlaylistForm(
     busy: Boolean,
     error: String?,
     onCreate: (String, PlaylistPrivacy) -> Unit,
+    onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var privacy by remember { mutableStateOf(PlaylistPrivacy.PRIVATE) }
@@ -170,48 +263,61 @@ private fun NewPlaylistForm(
     val submit = { if (name.isNotBlank() && !busy) onCreate(name.trim(), privacy) }
 
     Row(
-        Modifier.fillMaxWidth().padding(start = if (onBack != null) 8.dp else 22.dp, end = 22.dp, top = 16.dp),
+        Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         onBack?.let {
-            IconButton(onClick = it) {
+            IconButton(onClick = it, modifier = Modifier.size(32.dp)) {
                 Icon(DesktopIcons.Navigation.ArrowBack, DesktopStrings["back", "Back"], tint = DesktopForeground)
             }
+            Spacer(Modifier.width(4.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(
                 DesktopStrings["new_playlist", "New playlist"],
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 color = DesktopForeground,
             )
+            Spacer(Modifier.height(2.dp))
             Text(
                 if (signedIn) "Saved to your YouTube Music account" else "Saved on this computer",
                 style = MaterialTheme.typography.bodySmall,
-                color = DesktopSecondary,
+                color = DesktopForeground.copy(alpha = 0.78f),
             )
         }
     }
-    error?.let { DesktopDialogError(it) }
+    error?.let {
+        Spacer(Modifier.height(10.dp))
+        Text(it, style = MaterialTheme.typography.bodySmall, color = DesktopAccent)
+    }
 
+    Spacer(Modifier.height(14.dp))
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 22.dp, vertical = 16.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(DesktopForeground.copy(alpha = 0.08f))
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (DesktopTheme.isDark) Color.Black.copy(alpha = 0.34f)
+                else DesktopForeground.copy(alpha = 0.08f),
+            )
+            .border(0.5.dp, DesktopForeground.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f)) {
             if (name.isEmpty()) {
-                Text(DesktopStrings["playlist_name", "Playlist name"], style = MaterialTheme.typography.bodyLarge, color = DesktopSecondary)
+                Text(
+                    DesktopStrings["playlist_name", "Playlist name"],
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = DesktopForeground.copy(alpha = 0.62f),
+                )
             }
             BasicTextField(
                 value = name,
                 onValueChange = { name = it },
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = DesktopForeground),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = DesktopForeground),
                 cursorBrush = SolidColor(DesktopAccent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { submit() }),
@@ -220,19 +326,26 @@ private fun NewPlaylistForm(
         }
         if (name.isNotEmpty()) {
             Box(
-                Modifier.size(28.dp).clip(CircleShape).clickable { name = "" },
+                Modifier.size(22.dp).clip(CircleShape).clickable { name = "" },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(DesktopIcons.Actions.Close, DesktopStrings["clear_name", "Clear name"], tint = DesktopSecondary, modifier = Modifier.size(18.dp))
+                Icon(DesktopIcons.Actions.Close, DesktopStrings["clear_name", "Clear name"], tint = DesktopSecondary, modifier = Modifier.size(15.dp))
             }
         }
     }
 
     if (signedIn) {
-        DesktopDialogSectionHeading("Who can see it")
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "WHO CAN SEE IT",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = DesktopForeground.copy(alpha = 0.72f),
+        )
+        Spacer(Modifier.height(8.dp))
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 22.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             PlaylistPrivacy.entries.forEach { option ->
                 PrivacyPill(option.icon, option.label, option == privacy) { privacy = option }
@@ -240,19 +353,15 @@ private fun NewPlaylistForm(
         }
     }
 
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (busy) {
-            CircularProgressIndicator(color = DesktopAccent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(12.dp))
-        }
-        TextButton(onClick = submit, enabled = name.isNotBlank() && !busy) {
-            Text(DesktopStrings["create_playlist", "Create playlist"], color = if (name.isBlank() || busy) DesktopSecondary else DesktopAccent)
-        }
-    }
+    Spacer(Modifier.height(16.dp))
+    DesktopMinimalGlassDialogButtons(
+        busy = busy,
+        confirmLabel = DesktopStrings["create", "Create"],
+        confirmEnabled = name.isNotBlank(),
+        dismissLabel = DesktopStrings["cancel", "Cancel"],
+        onConfirm = submit,
+        onDismiss = onDismiss,
+    )
 }
 
 /** A name for something that already exists — renaming a playlist. */
@@ -321,6 +430,7 @@ internal fun DesktopDeletePlaylistDialog(
             busy = busy,
             confirmLabel = DesktopStrings["delete", "Delete"],
             confirmEnabled = true,
+            destructive = true,
             onConfirm = onDelete,
             onDismiss = onDismiss,
         )
@@ -332,6 +442,7 @@ private fun DialogAction(
     icon: ImageVector,
     label: String,
     subtitle: String = "",
+    thumbnailUrl: String? = null,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
@@ -340,11 +451,20 @@ private fun DialogAction(
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 22.dp),
+            .padding(horizontal = 22.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = DesktopForeground.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(14.dp))
+        if (!thumbnailUrl.isNullOrBlank()) {
+            DesktopArtwork(
+                url = thumbnailUrl,
+                px = 96,
+                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)),
+            )
+            Spacer(Modifier.width(12.dp))
+        } else {
+            Icon(icon, null, tint = DesktopForeground.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(14.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(label, color = DesktopForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotBlank()) {
@@ -364,28 +484,40 @@ private fun DialogAction(
 private fun PrivacyPill(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) DesktopAccent.copy(alpha = 0.22f) else DesktopForeground.copy(alpha = 0.08f))
+            .clip(CircleShape)
+            .background(
+                when {
+                    selected -> DesktopForeground.copy(alpha = 0.26f)
+                    DesktopTheme.isDark -> Color.Black.copy(alpha = 0.28f)
+                    else -> DesktopForeground.copy(alpha = 0.08f)
+                },
+            )
+            .border(
+                0.5.dp,
+                if (selected) DesktopForeground.copy(alpha = 0.38f) else DesktopForeground.copy(alpha = 0.16f),
+                CircleShape,
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 11.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             icon,
             null,
-            tint = if (selected) DesktopAccent else DesktopSecondary,
-            modifier = Modifier.size(15.dp),
+            tint = if (selected) DesktopForeground else DesktopForeground.copy(alpha = 0.80f),
+            modifier = Modifier.size(14.dp),
         )
-        Spacer(Modifier.width(7.dp))
+        Spacer(Modifier.width(6.dp))
         Text(
             label,
             style = MaterialTheme.typography.bodySmall,
-            color = if (selected) DesktopForeground else DesktopSecondary,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) DesktopForeground else DesktopForeground.copy(alpha = 0.80f),
         )
     }
 }
 
-private val PlaylistPrivacy.icon: ImageVector
+internal val PlaylistPrivacy.icon: ImageVector
     get() = when (this) {
         PlaylistPrivacy.PRIVATE -> DesktopIcons.Settings.Lock
         PlaylistPrivacy.UNLISTED -> DesktopIcons.Actions.Link

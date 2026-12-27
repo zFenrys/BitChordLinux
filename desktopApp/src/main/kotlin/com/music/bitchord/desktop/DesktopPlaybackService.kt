@@ -46,21 +46,32 @@ internal class DesktopPlaybackService(
         val onRateChanged: (Double) -> Unit,
         val onVolumeChanged: (Double) -> Unit,
         val onPartyAutoplay: () -> Unit = {},
+        val onAutoplayChanged: ((Boolean) -> Unit)? = null,
+        val onAutomixChanged: ((Boolean) -> Unit)? = null,
         val onLoadRemoteQueue: ((List<ConnectTrack>, Int, Long, Boolean, String?) -> Unit)? = null,
         val onUpdateRemoteUpcoming: ((List<ConnectTrack>) -> Unit)? = null,
         val onJumpToRemote: ((String, Int?, Long, Boolean) -> Unit)? = null,
+        val onSwapRemoteVersion: ((ConnectTrack?, Boolean?) -> Unit)? = null,
+        val onToggleLike: ((Song) -> Unit)? = null,
+        val onJumpToQueueIndex: ((Int) -> Unit)? = null,
+        val onRemoveFromQueue: ((Int) -> Unit)? = null,
+        val onClearUpcoming: (() -> Unit)? = null,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val selectedSong = mutableStateOf<Song?>(null)
     val liveQueue = mutableStateOf(DesktopQueue())
     val history = mutableStateOf<List<Song>>(emptyList())
+    val likedIds = mutableStateOf<Set<String>>(emptySet())
     private val pendingActions = ArrayDeque<() -> Unit>()  // AWT event thread
     private var restored = false
     val position = PlaybackPosition()
     val pipPlayback = mutableStateOf(DesktopPlaybackState())
     val shuffleState = mutableStateOf(persistence.boolean("shuffle", false))
     val repeatState = mutableStateOf(persistence.string("repeat_mode", "OFF"))
+    val autoplayState = mutableStateOf(persistence.boolean("autoplay", true))
+    val automixState = mutableStateOf(persistence.boolean("automix", false))
+    val automixUnavailableReason = mutableStateOf<String?>(null)
     val rateState = mutableStateOf(persistence.string("playback_speed", "1.0").toFloatOrNull() ?: 1f)
     val lyricsSession = DesktopLyricsSession()
     val lyricsSettings = mutableStateOf(
@@ -129,10 +140,14 @@ internal class DesktopPlaybackService(
         val started = System.nanoTime()
         val restoredSession = try {
             withContext(Dispatchers.IO) {
-                DesktopQueue.restored(
-                    persistence.queue(),
-                    persistence.string("queue_index", "0").toIntOrNull() ?: 0,
-                ) to persistence.history()
+                Triple(
+                    DesktopQueue.restored(
+                        persistence.queue(),
+                        persistence.string("queue_index", "0").toIntOrNull() ?: 0,
+                    ),
+                    persistence.history(),
+                    persistence.likedIds(),
+                )
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -141,9 +156,12 @@ internal class DesktopPlaybackService(
             null
         }
         if (closed.get()) return@async
-        restoredSession?.let { (queue, savedHistory) ->
+        restoredSession?.let { (queue, savedHistory, savedLikedIds) ->
             liveQueue.value = queue
             history.value = savedHistory
+            if (likedIds.value.isEmpty() && savedLikedIds.isNotEmpty()) {
+                likedIds.value = savedLikedIds
+            }
         }
         restored = true
         partySync.start()
@@ -352,6 +370,27 @@ internal class DesktopPlaybackService(
             persistence.saveBoolean("shuffle", enabled)
             shuffleState.value = enabled
         }
+        DesktopConnectHost.onPlaybackChanged()
+    }
+
+    fun setAutoplay(enabled: Boolean) = transport {
+        val cb = activeUi?.onAutoplayChanged
+        if (cb != null) cb(enabled)
+        else {
+            persistence.saveBoolean("autoplay", enabled)
+            autoplayState.value = enabled
+        }
+        DesktopConnectHost.onPlaybackChanged()
+    }
+
+    fun setAutomix(enabled: Boolean) = transport {
+        val cb = activeUi?.onAutomixChanged
+        if (cb != null) cb(enabled)
+        else {
+            persistence.saveBoolean("automix", enabled)
+            automixState.value = enabled
+        }
+        DesktopConnectHost.onPlaybackChanged()
     }
 
     fun loopStatus(status: String, fromRemote: Boolean = false) {
@@ -374,6 +413,7 @@ internal class DesktopPlaybackService(
             }
             persistence.saveString("repeat_mode", repeatState.value)
         }
+        DesktopConnectHost.onPlaybackChanged()
     }
 
     fun rate(value: Double) {
@@ -391,13 +431,66 @@ internal class DesktopPlaybackService(
         if (!fromRemote && PhoneConnectController.remote.value.active) {
             return@transport PhoneConnectController.setVolume(value.toFloat().coerceIn(0f, 1f))
         }
+        val volume = value.toFloat().coerceIn(0f, 1f)
+        DesktopPlayerHost.volumeLevel.value = volume
         val cb = activeUi
-        if (cb != null) cb.onVolumeChanged(value)
+        if (cb != null) cb.onVolumeChanged(volume.toDouble())
         else {
-            val volume = value.toFloat().coerceIn(0f, 1f)
-            DesktopPlayerHost.volumeLevel.value = volume
             persistence.saveString("volume", volume.toString())
             engine.setVolume(volume)
+        }
+    }
+
+    fun toggleLike(song: Song) = transport {
+        val cb = activeUi?.onToggleLike
+        if (cb != null) cb(song)
+        else {
+            val next = if (song.videoId in likedIds.value) {
+                likedIds.value - song.videoId
+            } else {
+                likedIds.value + song.videoId
+            }
+            likedIds.value = next
+            persistence.saveLikedIds(next)
+        }
+    }
+
+    fun jumpToQueueIndex(index: Int) = transport {
+        if (DesktopListenTogether.state.value.controlsLocked) return@transport
+        val cb = activeUi?.onJumpToQueueIndex
+        if (cb != null) cb(index)
+        else {
+            val current = liveQueue.value
+            if (index !in current.songs.indices) return@transport
+            liveQueue.value = current.jumpTo(index)
+            liveQueue.value.current?.let(::adopt)
+        }
+    }
+
+    fun removeFromQueue(index: Int) = transport {
+        if (DesktopListenTogether.state.value.controlsLocked) return@transport
+        val cb = activeUi?.onRemoveFromQueue
+        if (cb != null) cb(index)
+        else {
+            val edited = liveQueue.value.removeAt(index)
+            if (edited !== liveQueue.value) {
+                liveQueue.value = edited
+                persistQueue()
+            }
+        }
+    }
+
+    fun clearUpcoming() = transport {
+        if (DesktopListenTogether.state.value.controlsLocked) return@transport
+        val cb = activeUi?.onClearUpcoming
+        if (cb != null) cb()
+        else {
+            val current = liveQueue.value
+            val trimmed = current.copy(songs = current.songs.take((current.index + 1).coerceAtLeast(0)))
+            if (trimmed.songs.size != current.songs.size) {
+                liveQueue.value = trimmed
+                persistQueue()
+            }
         }
     }
 
@@ -471,6 +564,53 @@ internal class DesktopPlaybackService(
         selectedSong.value = song
         persistQueue()
         engine.load(song, playWhenReady = play, startAtMs = positionMs.coerceAtLeast(0L))
+    }
+
+    /** Switches the current track between audio and music video as requested by a paired LAN remote. */
+    fun swapRemoteVersion(track: ConnectTrack?, isVideo: Boolean?) = transport {
+        if (DesktopListenTogether.state.value.controlsLocked) return@transport
+        val cb = activeUi?.onSwapRemoteVersion
+        if (cb != null) {
+            cb(track, isVideo)
+            return@transport
+        }
+        val current = liveQueue.value
+        val original = current.current ?: return@transport
+        scope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                if (track != null) {
+                    track.toDesktopConnectSong()
+                } else {
+                    val wantVideo = isVideo ?: return@withContext null
+                    if (original.isVideo == wantVideo) return@withContext null
+                    runCatching {
+                        if (wantVideo) YtMusicRepository.resolveVideo(original)
+                        else YtMusicRepository.resolveAudio(original)
+                    }.getOrNull()
+                }
+            } ?: return@launch
+            if (resolved.videoId == original.videoId && resolved.isVideo == original.isVideo) return@launch
+            val updated = liveQueue.value.withMediaVersion(original, resolved) ?: return@launch
+            val replacement = updated.current ?: return@launch
+            val changed = withContext(Dispatchers.IO) {
+                engine.switchVersion(original.videoId, replacement)
+            }
+            if (!changed) return@launch
+            withContext(Dispatchers.Swing) {
+                if (replacement.isVideo) {
+                    DesktopContentPreferences.markManualVideo(replacement)
+                } else {
+                    DesktopContentPreferences.clearManualVideo(replacement, original.videoId)
+                }
+                liveQueue.value = updated
+                selectedSong.value = replacement
+                history.value = history.value.map { if (it.videoId == original.videoId) replacement else it }.distinctBy { it.videoId }
+                persistQueue()
+                persistence.saveHistory(history.value)
+                DesktopConnectHost.onQueueChanged()
+                DesktopConnectHost.onPlaybackChanged()
+            }
+        }
     }
 
     fun close() {

@@ -37,7 +37,7 @@ object DesktopSearchClient {
         return YtMusicRepository.search(query.trim(), filter)
     }
 
-    suspend fun home(): Result<HomeFeed> = YtMusicRepository.home()
+    suspend fun home(chipParams: String? = null): Result<HomeFeed> = YtMusicRepository.home(chipParams)
 
     /** The original BitChord Radio feed: account-specific, localized music mixes. */
     suspend fun mixedForYouKeyed(): Result<List<KeyedMix>> = YtMusicRepository.mixedForYouKeyed()
@@ -92,6 +92,9 @@ object DesktopSearchClient {
 
     suspend fun trackLinks(videoId: String): Result<Song> = YtMusicRepository.trackLinks(videoId)
 
+    suspend fun playlistsShelf(): Result<List<com.music.bitchord.data.model.ShelfItem>> =
+        YtMusicRepository.playlistsShelf()
+
     suspend fun library(): Result<LibraryPage> = YtMusicRepository.library()
 
     /** Follows Liked Music's pages past the first, handing each page's ids over as it lands. */
@@ -139,8 +142,11 @@ object DesktopSearchClient {
     suspend fun accountsList(): Result<JsonObject> = runCatching { Innertube.accountsList() }
 
     /** The account's own playlists among a library shelf's items — the ones an edit can target. */
-    internal fun userPlaylists(items: List<com.music.bitchord.data.model.ShelfItem>) =
-        com.music.bitchord.data.innertube.InnertubeParser.parseUserPlaylists(items)
+    internal fun userPlaylists(
+        items: List<com.music.bitchord.data.model.ShelfItem>,
+        ownerNames: Set<String> = emptySet(),
+    ) =
+        com.music.bitchord.data.innertube.InnertubeParser.parseUserPlaylists(items, ownerNames)
 
     internal fun isVideoId(id: String): Boolean = VIDEO_ID.matches(id)
 
@@ -191,7 +197,7 @@ data class DesktopCollection(
 internal fun browseTypeOf(browseId: String): BrowseType = when {
     browseId.startsWith("MPREb_") || browseId.startsWith("OLAK5uy_") -> BrowseType.ALBUM
     browseId.startsWith("VL") -> BrowseType.PLAYLIST
-    browseId.startsWith("UC") -> BrowseType.ARTIST
+    browseId.startsWith("UC") || browseId.startsWith("MPLAUC") -> BrowseType.ARTIST
     else -> BrowseType.OTHER
 }
 

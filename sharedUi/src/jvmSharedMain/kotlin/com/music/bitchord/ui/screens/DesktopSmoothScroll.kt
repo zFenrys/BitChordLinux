@@ -112,13 +112,60 @@ fun isDiscreteMouseWheelDelta(dx: Float, dy: Float): Boolean {
     return abs(doubled - nearestHalf) < 0.08f
 }
 
+private fun isWindowsHost(): Boolean =
+    System.getProperty("os.name").orEmpty().contains("Windows", ignoreCase = true)
+
+/**
+ * Decides which scroll events are driven by the MSD spring.
+ *
+ * On Windows, AWT reports precision touchpads as fractions of WHEEL_DELTA. Passing those to
+ * Compose's default scrolling does not make them 1:1: it treats every Windows event as imprecise,
+ * tweens it and scales it by the viewport height. So every vertical event is smoothed here, mouse
+ * wheel and touchpad alike.
+ *
+ * Elsewhere only discrete wheel notches are smoothed, and fractional or horizontal input passes
+ * through together with the rest of its gesture.
+ */
+class DesktopScrollInputClassifier(
+    private val isWindows: Boolean = isWindowsHost(),
+) {
+    private var touchpadLatchUntilNanos: Long = 0L
+
+    fun shouldSmoothWheel(dx: Float, dy: Float, nowNanos: Long = System.nanoTime()): Boolean {
+        val absX = abs(dx)
+        val absY = abs(dy)
+        if (absX > 0.01f) {
+            if (!isWindows) touchpadLatchUntilNanos = nowNanos + TOUCHPAD_LATCH_NANOS
+            return false
+        }
+        if (absY < 0.0001f || absY > 12f) {
+            return false
+        }
+        if (isWindows) return true
+
+        if (!isDiscreteMouseWheelDelta(dx, dy) || nowNanos < touchpadLatchUntilNanos) {
+            touchpadLatchUntilNanos = nowNanos + TOUCHPAD_LATCH_NANOS
+            return false
+        }
+        return true
+    }
+
+    fun reset() {
+        touchpadLatchUntilNanos = 0L
+    }
+
+    private companion object {
+        const val TOUCHPAD_LATCH_NANOS = 400_000_000L
+    }
+}
+
 private val WHEEL_STEP_DP = 104.dp
 
 /**
  * Attaches Zen/Firefox-style MSD smooth wheel scrolling to any vertical [ScrollableState]
  * (`LazyListState`, `LazyGridState`, or `ScrollState`) when [LocalDesktopSmoothScrollEnabled]
- * is active. Precision touchpad gestures, horizontal scrolls, and Ctrl/Shift wheel combos
- * pass through untouched.
+ * is active. Windows touchpad gestures are smoothed too; horizontal scrolls, Ctrl/Shift wheel
+ * combos and, outside Windows, fractional touchpad deltas pass through untouched.
  */
 fun Modifier.desktopSmoothWheelScroll(state: ScrollableState): Modifier = composed {
     val enabled = LocalDesktopSmoothScrollEnabled.current
@@ -128,11 +175,13 @@ fun Modifier.desktopSmoothWheelScroll(state: ScrollableState): Modifier = compos
     val stepPx = with(density) { WHEEL_STEP_DP.toPx() }
     val scope = rememberCoroutineScope()
     val physics = remember(state) { DesktopSmoothScrollPhysics() }
+    val classifier = remember(state) { DesktopScrollInputClassifier() }
     val jobHolder = remember(state) { arrayOfNulls<Job>(1) }
 
     LaunchedEffect(state) {
         // Ensure stale momentum is cleared if the scrollable state instance changes.
         physics.reset()
+        classifier.reset()
     }
 
     this.pointerInput(state, stepPx) {
@@ -146,8 +195,8 @@ fun Modifier.desktopSmoothWheelScroll(state: ScrollableState): Modifier = compos
                 if (change.isConsumed) continue
 
                 val delta = change.scrollDelta
-                if (!isDiscreteMouseWheelDelta(delta.x, delta.y)) {
-                    // Touchpad or non-wheel input: drop any pending wheel animation and pass through 1:1.
+                if (!classifier.shouldSmoothWheel(delta.x, delta.y)) {
+                    // Input we do not smooth: drop any pending animation and let Compose handle it.
                     physics.reset()
                     jobHolder[0]?.cancel()
                     jobHolder[0] = null
@@ -162,7 +211,7 @@ fun Modifier.desktopSmoothWheelScroll(state: ScrollableState): Modifier = compos
                     continue
                 }
 
-                // Consume the discrete wheel tick before Compose's default MouseWheelScrollable
+                // Consume the scroll event before Compose's default MouseWheelScrollable
                 // so our MSD spring drives the scroll state smoothly.
                 change.consume()
                 physics.addDelta(targetDeltaPx)

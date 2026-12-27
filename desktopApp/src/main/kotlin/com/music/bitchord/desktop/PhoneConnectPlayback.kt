@@ -1,9 +1,11 @@
 package com.music.bitchord.desktop
 
+import com.music.bitchord.data.connect.ConnectAutomixState
 import com.music.bitchord.data.connect.ConnectClientFrame
 import com.music.bitchord.data.connect.ConnectCrypto
 import com.music.bitchord.data.connect.ConnectFailureReason
 import com.music.bitchord.data.connect.ConnectHostInfo
+import com.music.bitchord.data.connect.ConnectKaraokeState
 import com.music.bitchord.data.connect.ConnectPairLink
 import com.music.bitchord.data.connect.ConnectProtocol
 import com.music.bitchord.data.connect.ConnectSecureChannel
@@ -16,6 +18,9 @@ import com.music.bitchord.data.connect.HostIdentityMismatchException
 import com.music.bitchord.data.connect.ProtocolIncompatibleException
 import com.music.bitchord.desktop.connect.Control as OfficialControl
 import com.music.bitchord.desktop.connect.OfficialConnectRepeat
+import com.music.bitchord.data.model.Song
+import com.music.bitchord.ui.player.KaraokeStatus
+import com.music.bitchord.ui.player.KaraokeStem
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.websocket.WebSockets
@@ -101,6 +106,9 @@ internal data class PhoneRemotePlaybackState(
     val officialConnect: Boolean = false,
     /** Official Connect automix/playback rate; Cross Control always reports 1. */
     val playbackRate: Float = 1f,
+    val karaoke: ConnectKaraokeState? = null,
+    val autoplay: Boolean? = null,
+    val automix: ConnectAutomixState? = null,
 ) {
     fun effectiveDurationMs(): Long =
         durationMs.takeIf { it > 0L } ?: track?.durationMs?.takeIf { it > 0L } ?: 0L
@@ -273,6 +281,15 @@ internal object PhoneConnectController {
 
     @Volatile private var routeGeneration = 0L
     @Volatile private var pauseReceipt: Pair<Long, kotlinx.coroutines.CompletableDeferred<Unit>>? = null
+    private var karaokeDebounceJob: Job? = null
+    @Volatile private var karaokeRequestedAtNanos = 0L
+    @Volatile private var repeatRequestedAtNanos = 0L
+    @Volatile private var shuffleRequestedAtNanos = 0L
+    @Volatile private var autoplayRequestedAtNanos = 0L
+    @Volatile private var automixRequestedAtNanos = 0L
+    private const val KARAOKE_GRACE_NS = 600_000_000L
+    private const val MODE_GRACE_NS = 600_000_000L
+    private const val KARAOKE_DEBOUNCE_MS = 60L
     @Volatile private var canReturnOutput = false
     @Volatile private var session: ConnectSecureChannel.SecureSession? = null
     private var connectionJob: Job? = null
@@ -1007,6 +1024,7 @@ internal object PhoneConnectController {
     }
 
     fun setRepeat(repeatMode: String) {
+        repeatRequestedAtNanos = System.nanoTime()
         _remote.update { it.copy(repeatMode = repeatMode) }
         val official = when (repeatMode.uppercase()) {
             ConnectProtocol.REPEAT_ALL -> OfficialConnectRepeat.ALL
@@ -1018,9 +1036,26 @@ internal object PhoneConnectController {
     }
 
     fun setShuffle(shuffle: Boolean) {
+        shuffleRequestedAtNanos = System.nanoTime()
         _remote.update { it.copy(shuffle = shuffle) }
         if (sendOfficial(OfficialControl(action = "shuffle", shuffle = shuffle))) return
         sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_SET_SHUFFLE, shuffle = shuffle))
+    }
+
+    fun setAutoplay(enabled: Boolean) {
+        autoplayRequestedAtNanos = System.nanoTime()
+        _remote.update { it.copy(autoplay = enabled) }
+        sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_SET_AUTOPLAY, autoplay = enabled))
+    }
+
+    fun setAutomixEnabled(on: Boolean) {
+        if (!_remote.value.active) return
+        if (on && _remote.value.automix?.available == false) return
+        val base = _remote.value.automix ?: ConnectAutomixState()
+        val next = base.copy(enabled = on).sanitized()
+        automixRequestedAtNanos = System.nanoTime()
+        _remote.update { it.copy(automix = next) }
+        sendControl(ConnectClientFrame.control(ConnectProtocol.ACTION_SET_AUTOMIX, automix = next))
     }
 
     fun loadQueue(tracks: List<ConnectTrack>, index: Int, positionMs: Long = 0L, play: Boolean = true) {
@@ -1057,6 +1092,65 @@ internal object PhoneConnectController {
         )
     }
 
+    fun swapTrackVersion(target: Song) {
+        if (!_remote.value.active) return
+        sendControl(
+            ConnectClientFrame.control(
+                action = ConnectProtocol.ACTION_SWAP_VERSION,
+                track = target.toConnectTrack(),
+                videoId = target.videoId,
+                isVideo = target.isVideo,
+                positionMs = _remote.value.estimatedPositionMs(),
+                play = _remote.value.isPlaying,
+            ),
+        )
+    }
+
+    fun setKaraokeEnabled(on: Boolean) {
+        if (!_remote.value.active) return
+        if (on && _remote.value.karaoke?.featureEnabled == false) return
+        karaokeDebounceJob?.cancel()
+        karaokeDebounceJob = null
+        val base = _remote.value.karaoke ?: DesktopPlayerSettings.snapshotLocalKaraoke()
+        val next = base.copy(
+            enabled = on,
+            status = if (on) ConnectProtocol.KARAOKE_PREPARING else ConnectProtocol.KARAOKE_OFF,
+        ).sanitized()
+        karaokeRequestedAtNanos = System.nanoTime()
+        _remote.update { it.copy(karaoke = next) }
+        sendControl(
+            ConnectClientFrame.control(
+                action = ConnectProtocol.ACTION_SET_KARAOKE,
+                karaoke = next,
+            ),
+        )
+    }
+
+    fun setKaraokeLevel(stem: KaraokeStem, value: Float) {
+        if (!_remote.value.active) return
+        val clamped = value.coerceIn(0f, 1f)
+        val base = _remote.value.karaoke ?: DesktopPlayerSettings.snapshotLocalKaraoke()
+        val next = when (stem) {
+            KaraokeStem.Vocals -> base.copy(vocals = clamped)
+            KaraokeStem.Drums -> base.copy(drums = clamped)
+            KaraokeStem.Bass -> base.copy(bass = clamped)
+            KaraokeStem.Other -> base.copy(other = clamped)
+        }.sanitized()
+        karaokeRequestedAtNanos = System.nanoTime()
+        _remote.update { it.copy(karaoke = next) }
+        karaokeDebounceJob?.cancel()
+        karaokeDebounceJob = scope.launch {
+            delay(KARAOKE_DEBOUNCE_MS)
+            if (!_remote.value.active) return@launch
+            sendControl(
+                ConnectClientFrame.control(
+                    action = ConnectProtocol.ACTION_SET_KARAOKE,
+                    karaoke = next,
+                ),
+            )
+        }
+    }
+
     // ---- Internals --------------------------------------------------------------
 
     private fun disconnectInternal(resumeHere: Boolean, preserveReconnect: Boolean = false, keepOutput: Boolean = false) {
@@ -1065,6 +1159,8 @@ internal object PhoneConnectController {
         returnOutputFallbackJob = null
         durationSyncJob?.cancel()
         durationSyncJob = null
+        karaokeDebounceJob?.cancel()
+        karaokeDebounceJob = null
         val pauseFrame = sessionFrame(ConnectClientFrame.control(ConnectProtocol.ACTION_PAUSE)).copy(clientMs = generation)
         val prevSession = session
         val prevJob = connectionJob
@@ -1097,6 +1193,7 @@ internal object PhoneConnectController {
             val pos = prevRemote.estimatedPositionMs()
             val shouldPlay = prevRemote.isPlaying
             val queueSongs = prevRemote.queue.map { it.toDesktopConnectSong() }
+            val handoffKaraoke = prevRemote.karaoke?.sanitized()?.takeIf { it.enabled }
             scope.launch {
                 val confirmed = pauseBeforeReturn(prevSession, generation, "handoff_to_pc", pauseFrame)
                 CrossControlLog.record(CrossControlLog.CAT_OWNERSHIP, "Return to PC: pause confirmed=$confirmed")
@@ -1124,6 +1221,9 @@ internal object PhoneConnectController {
                         }
                     } else if (shouldPlay) {
                         svc?.play()
+                    }
+                    if (handoffKaraoke != null) {
+                        DesktopPlayerSettings.applyLocalKaraoke(handoffKaraoke)
                     }
                 }
             }
@@ -1214,6 +1314,9 @@ internal object PhoneConnectController {
                     clockOffsetMs = offset,
                     sessionId = currentSessionId,
                     sessionEpoch = currentSessionEpoch,
+                    karaoke = s?.karaoke?.sanitized(),
+                    autoplay = s?.autoplay,
+                    automix = s?.automix?.sanitized(),
                 )
                 scheduleDurationSyncIfMissing(s?.track?.videoId, effectiveDur)
                 _state.update {
@@ -1235,8 +1338,14 @@ internal object PhoneConnectController {
                     sessionId = currentSessionId,
                 )
 
+                var handoffKaraoke: ConnectKaraokeState? = null
                 val load = kotlinx.coroutines.withContext(Dispatchers.Swing) {
                     val service = serviceRef ?: return@withContext null
+                    val localKaraoke = DesktopPlayerSettings.snapshotLocalKaraoke().takeIf { it.enabled }
+                    handoffKaraoke = localKaraoke
+                    // Stop local karaoke DSP immediately while Phone is the active output.
+                    DesktopPlayerSettings.localKaraokeEnabled.value = false
+                    DesktopPlayerSettings.localKaraokeStatus.value = KaraokeStatus.Off
                     val local = service.liveQueue.value
                     val current = local.current
                     val playing = service.engine.playingOrStarting
@@ -1254,9 +1363,18 @@ internal object PhoneConnectController {
                     val tracks = playable.drop(start).take(ConnectProtocol.MAX_QUEUE_ITEMS).map { it.value.toConnectTrack() }
                     val position = service.engine.state.value.positionMs.coerceAtLeast(0L)
                     service.engine.pause()
+                    val kToSend = if (playing && localKaraoke != null) {
+                        localKaraoke.copy(status = ConnectProtocol.KARAOKE_PREPARING).sanitized().also {
+                            karaokeRequestedAtNanos = System.nanoTime()
+                            _remote.update { prev -> prev.copy(karaoke = it) }
+                        }
+                    } else null
                     ConnectClientFrame.control(
                         action = ConnectProtocol.ACTION_LOAD_QUEUE, tracks = tracks, index = index - start,
                         positionMs = position, play = playing, repeatMode = service.repeatState.value,
+                        shuffle = service.shuffleState.value,
+                        autoplay = service.autoplayState.value,
+                        karaoke = kToSend,
                     )
                 }
                 if (load != null) {
@@ -1269,7 +1387,12 @@ internal object PhoneConnectController {
                         _state.update { it.copy(error = "PC did not confirm pause. Playback stayed on this output.") }
                     }
                 } else if (!isReconnect && frame.controlsPeer && session != null) {
-                    sendFrame(ConnectClientFrame.control(ConnectProtocol.ACTION_CLAIM_OUTPUT))
+                    val claimKaraoke = handoffKaraoke?.copy(status = ConnectProtocol.KARAOKE_PREPARING)?.sanitized()
+                    if (claimKaraoke != null) {
+                        karaokeRequestedAtNanos = System.nanoTime()
+                        _remote.update { prev -> prev.copy(karaoke = claimKaraoke) }
+                    }
+                    sendFrame(ConnectClientFrame.control(ConnectProtocol.ACTION_CLAIM_OUTPUT, karaoke = claimKaraoke))
                 }
             }
             ConnectProtocol.FRAME_QUEUE -> {
@@ -1298,6 +1421,7 @@ internal object PhoneConnectController {
                         previous = prev,
                     )
                     resolvedForSync = preservedDur
+                    val nowNs = System.nanoTime()
                     prev.copy(
                         track = s.track,
                         queueIndex = s.queueIndex,
@@ -1308,8 +1432,15 @@ internal object PhoneConnectController {
                         anchorMs = s.anchorMs,
                         durationMs = preservedDur,
                         volume = s.volume,
-                        repeatMode = s.repeatMode,
-                        shuffle = s.shuffle,
+                        repeatMode = if (nowNs - repeatRequestedAtNanos >= MODE_GRACE_NS) s.repeatMode else prev.repeatMode,
+                        shuffle = if (nowNs - shuffleRequestedAtNanos >= MODE_GRACE_NS) s.shuffle else prev.shuffle,
+                        autoplay = if (nowNs - autoplayRequestedAtNanos >= MODE_GRACE_NS) s.autoplay else prev.autoplay,
+                        automix = if (nowNs - automixRequestedAtNanos >= MODE_GRACE_NS) s.automix?.sanitized() else prev.automix,
+                        karaoke = if (nowNs - karaokeRequestedAtNanos >= KARAOKE_GRACE_NS) {
+                            s.karaoke?.sanitized()
+                        } else {
+                            prev.karaoke
+                        },
                     )
                 }
                 scheduleDurationSyncIfMissing(s.track?.videoId, resolvedForSync)
@@ -1569,3 +1700,19 @@ internal object PhoneConnectController {
         }
     }
 }
+
+internal fun PhoneRemotePlaybackState.toVideoClockState(
+    seeks: Int,
+    nowMs: Long = System.currentTimeMillis(),
+    nowNanos: Long = System.nanoTime(),
+): DesktopPlaybackState = DesktopPlaybackState(
+    song = track?.toDesktopConnectSong(),
+    isPlaying = isPlaying,
+    volume = volume,
+    isLoading = isLoading,
+    positionMs = estimatedPositionMs(nowMs),
+    positionSampledAtNanos = nowNanos,
+    seeks = seeks,
+    awaitingAudio = isLoading || buffering,
+    durationMs = effectiveDurationMs(),
+)

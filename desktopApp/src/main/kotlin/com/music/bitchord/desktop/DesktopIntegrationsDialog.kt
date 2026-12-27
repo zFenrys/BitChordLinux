@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.desktop.icons.DesktopIcons
 import com.music.bitchord.playback.PlaybackPosition
@@ -68,6 +69,7 @@ internal fun DesktopIntegrationsPage(
     onOpenListenBrainz: () -> Unit,
 ) {
     var editing by remember { mutableStateOf<DiscordField?>(null) }
+    var editingResonance by remember { mutableStateOf(false) }
     val local by DesktopDiscordRpc.localClient.collectAsState()
     val token by DesktopDiscordRpc.token.collectAsState()
     val username by DesktopDiscordRpc.username.collectAsState()
@@ -105,9 +107,18 @@ internal fun DesktopIntegrationsPage(
                 onClick = onOpenDiscord,
             )
         }
-        ScrobblingSection(onOpenLastfm, onOpenListenBrainz, onEdit = { editing = it })
+        ScrobblingSection(onOpenLastfm, onOpenListenBrainz, onOpenResonance = { editingResonance = true }, onEdit = { editing = it })
     }
-    editing?.let { field -> IntegrationFieldEditor(field, onDismiss = { editing = null }) }
+    if (editingResonance) {
+        DesktopModalPortal {
+            DesktopResonanceDialog(onDismiss = { editingResonance = false })
+        }
+    }
+    editing?.let { field ->
+        DesktopModalPortal {
+            IntegrationFieldEditor(field, onDismiss = { editing = null })
+        }
+    }
 }
 
 @Composable
@@ -152,16 +163,22 @@ internal fun DesktopDiscordIntegrationPage(
     }
 
     choosing?.let { choice ->
-        DesktopChoiceDialog(
-            title = choice.title,
-            message = choice.message,
-            options = choice.options,
-            selected = choice.selected(),
-            onSelect = { choice.onSelect(it); choosing = null },
-            onDismiss = { choosing = null },
-        )
+        DesktopModalPortal {
+            DesktopChoiceDialog(
+                title = choice.title,
+                message = choice.message,
+                options = choice.options,
+                selected = choice.selected(),
+                onSelect = { choice.onSelect(it); choosing = null },
+                onDismiss = { choosing = null },
+            )
+        }
     }
-    editing?.let { field -> IntegrationFieldEditor(field, onDismiss = { editing = null }) }
+    editing?.let { field ->
+        DesktopModalPortal {
+            IntegrationFieldEditor(field, onDismiss = { editing = null })
+        }
+    }
 }
 
 @Composable
@@ -383,6 +400,7 @@ private fun DiscordSection(
 private fun ScrobblingSection(
     onOpenLastfm: () -> Unit,
     onOpenListenBrainz: () -> Unit,
+    onOpenResonance: () -> Unit,
     onEdit: (DiscordField) -> Unit,
 ) {
     val lastfmEnabled by DesktopScrobbleSettings.lastfmEnabled.collectAsState()
@@ -466,6 +484,15 @@ private fun ScrobblingSection(
                 },
             )
         }
+        IntegrationRule()
+        val resonanceCfg by DesktopResonanceManager.config.collectAsState()
+        PanelActionRow(
+            title = "Resonance",
+            icon = DesktopIcons.Settings.ServerRack,
+            subtitle = if (resonanceCfg.isConfigured) "${resonanceCfg.server} (${resonanceCfg.username})" else "Self-hosted scrobbler with offline outbox",
+            destructive = false,
+            onClick = onOpenResonance,
+        )
         IntegrationRule()
         PanelSwitchRow(
             title = "Last.fm",
@@ -778,7 +805,7 @@ internal fun DesktopChoiceDialog(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    DesktopDialogPanel(onDismiss = onDismiss, maxWidth = 380, popup = true) {
+    DesktopDialogPanel(onDismiss = onDismiss, maxWidth = 368, popup = true) {
         Column(
             Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 14.dp),
             horizontalAlignment = Alignment.Start,
@@ -810,9 +837,12 @@ internal fun DesktopChoiceDialog(
             }
         }
         DesktopCardRule()
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = onDismiss) { Text(DesktopStrings["cancel", "Cancel"], color = DesktopSecondary) }
-        }
+        DesktopDialogButtons(
+            confirmLabel = DesktopStrings["cancel", "Cancel"],
+            dismissLabel = null,
+            onConfirm = onDismiss,
+            onDismiss = onDismiss,
+        )
     }
 }
 

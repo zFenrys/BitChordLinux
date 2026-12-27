@@ -32,6 +32,11 @@ internal class DesktopOverlays {
     var spotifyImport by mutableStateOf(false)
     var rename by mutableStateOf(false)
     var delete by mutableStateOf(false)
+    /**
+     * The downloaded collection being asked about before it is thrown away, or none. A record and not
+     * a flag, because the dialog has to say which playlist is on the block and what it holds.
+     */
+    var playlistDownloadRemoval by mutableStateOf<DesktopPlaylistDownload?>(null)
     var nowPlaying by mutableStateOf(false)
 
     /**
@@ -43,6 +48,7 @@ internal class DesktopOverlays {
     var lastfmLogin by mutableStateOf(false)
     var listenBrainzToken by mutableStateOf(false)
     var discordToken by mutableStateOf(false)
+    var homeLayout by mutableStateOf(false)
     var accounts by mutableStateOf(false)
     var signIn by mutableStateOf(false)
     var shortcuts by mutableStateOf(false)
@@ -54,5 +60,20 @@ internal class DesktopOverlays {
     /** Opens [panel] in the column, or puts the column away if [panel] is what it already shows. */
     fun toggleSidePanel(panel: DesktopSidePanel) {
         sidePanel = if (sidePanel == panel) null else panel
+    }
+
+    /**
+     * Opens a Settings page in the underlying page layer, dismissing the expanded Now Playing
+     * overlay (and exiting OS fullscreen) when it would otherwise cover Settings.
+     * Returns true when a fresh Settings session is starting (previous [settingsPage] was null).
+     */
+    fun openSettingsPage(page: DesktopSettingsPage, exitFullscreen: () -> Unit): Boolean {
+        val startingSession = settingsPage == null
+        if (nowPlaying) {
+            exitFullscreen()
+            nowPlaying = false
+        }
+        settingsPage = page
+        return startingSession
     }
 }

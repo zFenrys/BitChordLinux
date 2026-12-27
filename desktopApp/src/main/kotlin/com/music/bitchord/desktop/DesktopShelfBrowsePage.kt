@@ -1,4 +1,5 @@
 package com.music.bitchord.desktop
+import androidx.compose.foundation.layout.Box
 
 import com.music.bitchord.ui.cursor.Button
 import com.music.bitchord.ui.cursor.combinedClickable
@@ -24,6 +25,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -56,93 +60,119 @@ internal fun DesktopShelfBrowsePage(
     onItemLongPress: ((ShelfItem) -> Unit)?,
     onRetry: () -> Unit,
     contentPadding: PaddingValues,
+    canGoBack: Boolean,
+    onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val gridState = rememberLazyGridState()
     val shelfItems = (state as? UiState.Success)?.data.orEmpty()
         .flatMap(HomeShelf::items)
         .distinctBy { it.browseId ?: it.videoId ?: "${it.title}\n${it.subtitle}" }
+    val linuxImmersive = LocalDesktopLinuxImmersive.current
+    val linuxHeaderActive = linuxImmersive.active && !linuxImmersive.legacyTopBar
 
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val columns = desktopShelfCardCount(maxWidth)
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(columns),
-            state = gridState,
-            modifier = Modifier.fillMaxSize().desktopTopScrollFade(gridState),
-            contentPadding = PaddingValues(
-                start = DESKTOP_PAGE_GUTTER,
-                top = 20.dp,
-                end = DESKTOP_PAGE_GUTTER,
-                bottom = contentPadding.calculateBottomPadding() + 30.dp,
-            ),
-            horizontalArrangement = Arrangement.spacedBy(DESKTOP_SHELF_SPACING),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
-        ) {
-        item(span = { GridItemSpan(maxLineSpan) }, key = "browse-title") {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp,
-                ),
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.padding(bottom = 4.dp),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+    val isScrolled by remember(gridState) {
+        derivedStateOf {
+            gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 8
         }
+    }
 
-        when (state) {
-            is UiState.Loading -> item(span = { GridItemSpan(maxLineSpan) }, key = "browse-loading") {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    CircularProgressIndicator()
-                    Spacer(Modifier.height(12.dp))
-                    Text("Loading more music...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Box(modifier) {
+        DesktopSubPageTopBarHost(
+            title = title,
+            canGoBack = canGoBack,
+            onBack = onBack,
+            scrolled = isScrolled,
+            enabled = !linuxHeaderActive,
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                if (linuxHeaderActive) {
+                    DesktopImmersivePageHeader(title = title)
                 }
-            }
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                    val columns = desktopShelfCardCount(maxWidth)
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        state = gridState,
+                        modifier = Modifier.fillMaxSize().desktopTopScrollFade(
+                            gridState,
+                            if (linuxHeaderActive) 34.dp else desktopAppleTopBarFadeHeight(),
+                        ),
+                        contentPadding = PaddingValues(
+                            start = DESKTOP_PAGE_GUTTER,
+                            top = if (linuxHeaderActive) 8.dp else 68.dp,
+                            end = DESKTOP_PAGE_GUTTER,
+                            bottom = contentPadding.calculateBottomPadding() + 30.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(DESKTOP_SHELF_SPACING),
+                        verticalArrangement = Arrangement.spacedBy(24.dp),
+                    ) {
+                        if (!linuxHeaderActive) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "browse-title") {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.headlineLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.padding(bottom = 4.dp),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
 
-            is UiState.Error -> item(span = { GridItemSpan(maxLineSpan) }, key = "browse-error") {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(state.message, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = onRetry) { Text("Try again") }
-                }
-            }
+                when (state) {
+                    is UiState.Loading -> item(span = { GridItemSpan(maxLineSpan) }, key = "browse-loading") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.height(12.dp))
+                            Text("Loading more music...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
 
-            is UiState.Success -> {
-                if (shelfItems.isEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "browse-empty") {
+                    is UiState.Error -> item(span = { GridItemSpan(maxLineSpan) }, key = "browse-error") {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Text("Nothing here yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(state.message, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(12.dp))
-                            Button(onClick = onRetry) { Text("Refresh") }
+                            Button(onClick = onRetry) { Text("Try again") }
                         }
                     }
-                } else {
-                    items(
-                        items = shelfItems,
-                        key = { it.browseId ?: it.videoId ?: "${it.title}-${it.subtitle}" },
-                    ) { item ->
-                        DesktopBrowseGridCard(
-                            item = item,
-                            onClick = { onItemClick(item) },
-                            onLongPress = onItemLongPress?.let { callback -> { callback(item) } },
-                        )
+
+                    is UiState.Success -> {
+                        if (shelfItems.isEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "browse-empty") {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text("Nothing here yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.height(12.dp))
+                                    Button(onClick = onRetry) { Text("Refresh") }
+                                }
+                            }
+                        } else {
+                            items(
+                                items = shelfItems,
+                                key = { it.browseId ?: it.videoId ?: "${it.title}-${it.subtitle}" },
+                            ) { item ->
+                                DesktopBrowseGridCard(
+                                    item = item,
+                                    onClick = { onItemClick(item) },
+                                    onLongPress = onItemLongPress?.let { callback -> { callback(item) } },
+                                )
+                            }
+                        }
+                    }
+                        }
                     }
                 }
             }
         }
-    }
     }
 }
 

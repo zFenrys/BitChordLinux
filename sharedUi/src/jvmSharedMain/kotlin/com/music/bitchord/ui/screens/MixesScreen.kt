@@ -108,7 +108,7 @@ fun MixesScreen(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().desktopSmoothWheelScroll(listState),
             contentPadding = contentPadding,
         ) {
             if (title != null) {
@@ -124,7 +124,7 @@ fun MixesScreen(
                         modifier = Modifier.padding(
                             start = gutter,
                             end = gutter,
-                            top = if (LocalDesktopIntegratedTitleBar.current) 0.dp else 8.dp,
+                            top = if (compactHeadings) LocalDesktopPageTitleTopPadding.current else 8.dp,
                             bottom = if (compactHeadings) 8.dp else 14.dp,
                         ),
                     )
