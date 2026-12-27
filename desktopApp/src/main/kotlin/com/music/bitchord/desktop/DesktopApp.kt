@@ -7801,7 +7801,7 @@ internal fun DesktopTopBar(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(DesktopTheme.palette.chromeSurface)
+                    .background(DesktopTheme.palette.background)
                     .padding(start = 14.dp + captionInsetStart, end = 12.dp + captionInsetEnd),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -9264,7 +9264,7 @@ private fun DesktopFloatingNavigation(
             .clip(shape)
             .desktopBarGlass(shape, DesktopBlurArea.FLOATING_PLAYER),
         shape = shape,
-        color = Color.Transparent,
+        color = DesktopTheme.palette.topPlayerSurface,
         tonalElevation = 0.dp,
     ) {
         val targetNavAccent = resolveDesktopSidebarNavAccent(
