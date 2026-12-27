@@ -8455,6 +8455,16 @@ private fun DesktopSidebar(
                             contentScale = ContentScale.Fit,
                             colorFilter = ColorFilter.tint(DesktopForeground),
                         )
+                        DesktopBuildChannel.label?.let { buildLabel ->
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                buildLabel,
+                                color = Color(0xFFE5484D),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
                     }
                     Spacer(Modifier.weight(1f))
                     IconButton(

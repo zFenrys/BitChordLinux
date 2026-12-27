@@ -647,7 +647,7 @@ private fun desktopMain(
             onCloseRequest = closeWindow,
             state = state,
             visible = visible,
-            title = "BitChord [PROVA Revived 1.11.1]",
+            title = DesktopBuildChannel.windowTitle,
             icon = null,
             decoration = WindowDecoration.SystemDefault,
             transparent = false,
@@ -661,7 +661,7 @@ private fun desktopMain(
             Window(
                 onCloseRequest = closeWindow,
                 visible = visible,
-                title = "BitChord [PROVA Revived 1.11.1]",
+                title = DesktopBuildChannel.windowTitle,
                 icon = painterResource(Res.drawable.logo),
                 state = state,
                 // Linux uses client-side immersive decorations when enabled; otherwise the OS draws its frame.

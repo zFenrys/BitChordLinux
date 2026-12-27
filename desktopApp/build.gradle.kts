@@ -13,6 +13,21 @@ val appVersion: String = providers.gradleProperty("bitchord.version").orNull
     ?.takeIf { it.isNotBlank() }
     ?: defaultAppVersion
 
+/** Fork: branch this build came from, so non-main builds label themselves.
+ * CI checks out a detached HEAD, so GITHUB_REF_NAME wins there; locally
+ * the checked-out branch is read from git. Empty when unknown. */
+val buildBranch: String = providers.gradleProperty("bitchord.branch").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?: System.getenv("GITHUB_REF_NAME")?.takeIf { it.isNotBlank() }
+    ?: runCatching {
+        val proc = ProcessBuilder("git", "rev-parse", "--abbrev-ref", "HEAD")
+            .directory(rootDir)
+            .redirectErrorStream(true)
+            .start()
+        val out = proc.inputStream.bufferedReader().readText().trim()
+        if (proc.waitFor() == 0 && out.isNotBlank() && out != "HEAD") out else ""
+    }.getOrDefault("")
+
 /** Which platform this build is *for*, which is the host unless told otherwise. */
 val hostIsWindows = System.getProperty("os.name").contains("Windows", ignoreCase = true)
 val hostIsLinux = System.getProperty("os.name").contains("Linux", ignoreCase = true)
@@ -746,7 +761,7 @@ compose.desktop {
         // An explicit empty value stops AWT reading ~/.accessibility.properties. The bundled runtime has no
         // jdk.accessibility, so a file naming AccessBridge crashes the Swing timer thread at startup.
         jvmArgs("-Djavax.accessibility.assistive_technologies=")
-        jvmArgs("-Dbitchord.version=$appVersion", "-Dbitchord.distribution=installed")
+        jvmArgs("-Dbitchord.version=$appVersion", "-Dbitchord.distribution=installed", "-Dbitchord.branch=$buildBranch")
         if (desktopModuleIndexUrl.isNotBlank()) {
             jvmArgs("-Dbitchord.module.index=$desktopModuleIndexUrl")
         }
