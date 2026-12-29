@@ -7801,7 +7801,7 @@ internal fun DesktopTopBar(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(DesktopTheme.palette.background)
+                    .background(DesktopTheme.palette.playerBarSurface)
                     .padding(start = 14.dp + captionInsetStart, end = 12.dp + captionInsetEnd),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

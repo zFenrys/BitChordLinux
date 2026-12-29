@@ -207,6 +207,7 @@ internal data class DesktopThemePalette(
     val scrim: Color,
     val searchSurface: Color,
     val topPlayerSurface: Color,
+    val playerBarSurface: Color,
     val floatingPlayerSurface: Color,
     val subtleFill: Color,
     val stripedRow: Color,
@@ -240,6 +241,8 @@ internal val DARK_PALETTE = DesktopThemePalette(
     scrim = Color(0x8C000000),
     searchSurface = Color(0xFF27272B),
     topPlayerSurface = Color(0xFF323236),
+    // Fork: player bar a touch lighter than the page so it reads as its own strip.
+    playerBarSurface = Color(0xFF26262A),
     floatingPlayerSurface = Color(0xFF202124),
     subtleFill = Color(0x14FFFFFF),
     stripedRow = Color(0x0AFFFFFF),
@@ -255,6 +258,7 @@ internal val DARK_PALETTE = DesktopThemePalette(
 /** Opt-in true black across both main content and navigation, without swapping their colors. */
 internal val PITCH_BLACK_PALETTE = DARK_PALETTE.copy(
     background = Color.Black,
+    playerBarSurface = Color.Black,
     surface = Color.Black,
     sidebarSurface = Color.Black,
     chromeSurface = Color.Black,
@@ -285,6 +289,7 @@ internal val LIGHT_PALETTE = DesktopThemePalette(
     scrim = Color(0x750D0E13),
     searchSurface = Color(0xFFE8ECF3),
     topPlayerSurface = Color(0xFFE4E8EF),
+    playerBarSurface = Color(0xFFEEF1F6),
     floatingPlayerSurface = Color(0xFFE5E9F0),
     subtleFill = Color(0x111D2636),
     stripedRow = Color(0x0D1D2636),
