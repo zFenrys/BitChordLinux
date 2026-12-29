@@ -152,6 +152,16 @@ APP_IMAGE="desktopApp/build/compose/binaries/main/app/BitChord"
 desktopApp/packaging/fix-jpackage-launcher.sh "$APP_IMAGE" "$JDK27_HOME" \
   "Aesthetic YouTube Music client"
 
+# The distributable carries jpackage's default Duke icon (32x32) in
+# lib/BitChord.png; put the real one there at full resolution so the
+# app image and the AppImage built from it show BitChord, not Duke.
+cp desktopApp/packaging/icons/AppIcon.png "$APP_IMAGE/lib/BitChord.png"
+# The RPM step below needs the same rescue: packaging a predefined app
+# image, jpackage ignores --icon and overwrites the staged icon with
+# Duke again. BitChord-post-image.sh in the resource dir copies this
+# file over the staged one; it inherits the environment from here.
+export BITCHORD_APP_ICON="$PWD/desktopApp/packaging/icons/AppIcon.png"
+
 # Native package version, same scheme as desktopApp/build.gradle.kts:
 # MAJOR.MINOR.<packageBuild>, so RPM upgrades keep ordering correctly.
 NATIVE_VERSION="$(echo "$VERSION" | cut -d. -f1,2).$PACKAGE_BUILD"
@@ -166,7 +176,7 @@ mkdir -p desktopApp/build/compose/binaries/main/rpm
   --app-version "$NATIVE_VERSION" \
   --dest desktopApp/build/compose/binaries/main/rpm \
   --install-dir /opt \
-  --icon desktopApp/packaging/icons/AppIcon.png \
+  --resource-dir desktopApp/packaging/jpackage-resources \
   --description "Aesthetic YouTube Music client" \
   --vendor "BitChord contributors" \
   --copyright "Copyright © 2026 BitChord contributors" \

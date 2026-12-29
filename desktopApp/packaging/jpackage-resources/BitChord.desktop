@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=BitChord
+Comment=Aesthetic YouTube Music client
+Exec=/opt/bitchord/bin/BitChord
+Icon=/opt/bitchord/lib/BitChord.png
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=com-music-bitchord-desktop-MainKt
+MimeType=
