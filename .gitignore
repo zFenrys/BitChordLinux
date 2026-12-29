@@ -50,6 +50,9 @@ AGENTS.md
 /dist/
 appimagetool-*.AppImage
 runtime-x86_64-*
+# Pinned JDK 27 used only for its jpackage launcher (JDK-8380085 fix)
+.jdk27-jpackage/
+OpenJDK27U-jdk_*.tar.gz
 # Local editor state and secrets/artifacts that must never be committed
 .project
 .settings/

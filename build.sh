@@ -99,16 +99,85 @@ fetch_verified "$RUNTIME" \
   "$RUNTIME_SHA256"
 chmod +x "$APPIMAGETOOL"
 
+# JDK 27 is needed for exactly one thing: its jpackage generates the native
+# launcher. The JDK 21 launcher segfaults before the JVM starts when the
+# kernel grants only small pipes (JDK-8380085, exposed by glibc 2.44 on
+# Fedora 45); the fix is only in JDK 27. The app still builds and runs on
+# Java 21 -- see desktopApp/packaging/fix-jpackage-launcher.sh.
+# BITCHORD_JPACKAGE_HOME points at an existing JDK 27 (CI sets it); otherwise
+# a pinned Temurin 27 is downloaded once, checksum-verified, and cached.
+JDK27_VERSION="27.0.1.1_4"
+JDK27_SHA256="005e57ee860978acfeeff1be2b30f770664fe2b941e9b803c61c76992086d107"
+JDK27_TARBALL="OpenJDK27U-jdk_x64_linux_hotspot_$JDK27_VERSION.tar.gz"
+JDK27_CACHE=".jdk27-jpackage"
+if [[ -n "${BITCHORD_JPACKAGE_HOME:-}" && -x "$BITCHORD_JPACKAGE_HOME/bin/jpackage" ]]; then
+  JDK27_HOME="$BITCHORD_JPACKAGE_HOME"
+else
+  JDK27_HOME=""
+  for candidate in /usr/lib/jvm/*27*; do
+    if [[ -x "$candidate/bin/jpackage" ]]; then
+      JDK27_HOME="$candidate"
+      break
+    fi
+  done
+  if [[ -z "$JDK27_HOME" ]]; then
+    fetch_verified "$JDK27_TARBALL" \
+      "https://github.com/adoptium/temurin27-binaries/releases/download/jdk-27.0.1.1%2B4/$JDK27_TARBALL" \
+      "$JDK27_SHA256"
+    if [[ ! -x "$JDK27_CACHE/bin/jpackage" ]]; then
+      rm -rf "$JDK27_CACHE.tmp" "$JDK27_CACHE"
+      mkdir -p "$JDK27_CACHE.tmp"
+      tar -xzf "$JDK27_TARBALL" -C "$JDK27_CACHE.tmp" --strip-components=1
+      mv "$JDK27_CACHE.tmp" "$JDK27_CACHE"
+    fi
+    JDK27_HOME="$PWD/$JDK27_CACHE"
+  fi
+fi
+echo "jpackage launcher JDK: $JDK27_HOME ($("$JDK27_HOME/bin/jpackage" --version))"
+
 touch local.properties
 chmod +x gradlew
 rm -rf dist desktopApp/build/compose/binaries/main/rpm
 mkdir -p dist
 
-BITCHORD_DESKTOP_ONLY=true ./gradlew :desktopApp:packageRpm :desktopApp:createDistributable \
+# Distributable only: packageRpm would bake the broken JDK 21 launcher into
+# the RPM. The RPM is built below from the patched app image instead, with
+# the same metadata Compose would have passed to jpackage.
+BITCHORD_DESKTOP_ONLY=true ./gradlew :desktopApp:createDistributable \
   -Pbitchord.version="$VERSION" -Pbitchord.packageBuild="$PACKAGE_BUILD"
 
+APP_IMAGE="desktopApp/build/compose/binaries/main/app/BitChord"
+# The description also lands in .jpackage.xml, which the fix script
+# regenerates with jpackage 27 so the RPM step below accepts the image.
+desktopApp/packaging/fix-jpackage-launcher.sh "$APP_IMAGE" "$JDK27_HOME" \
+  "Aesthetic YouTube Music client"
+
+# Native package version, same scheme as desktopApp/build.gradle.kts:
+# MAJOR.MINOR.<packageBuild>, so RPM upgrades keep ordering correctly.
+NATIVE_VERSION="$(echo "$VERSION" | cut -d. -f1,2).$PACKAGE_BUILD"
+mkdir -p desktopApp/build/compose/binaries/main/rpm
+# --install-dir is the parent: jpackage appends the linux package name, so
+# /opt yields /opt/bitchord/bin/BitChord (the path shortcuts and the old
+# Compose-built RPM used). /opt/bitchord would nest it one level deeper.
+"$JDK27_HOME/bin/jpackage" \
+  --type rpm \
+  --app-image "$APP_IMAGE" \
+  --name BitChord \
+  --app-version "$NATIVE_VERSION" \
+  --dest desktopApp/build/compose/binaries/main/rpm \
+  --install-dir /opt \
+  --icon desktopApp/packaging/icons/AppIcon.png \
+  --description "Aesthetic YouTube Music client" \
+  --vendor "BitChord contributors" \
+  --copyright "Copyright © 2026 BitChord contributors" \
+  --linux-package-name bitchord \
+  --linux-menu-group Audio \
+  --linux-app-category "AudioVideo;Audio;Player" \
+  --linux-rpm-license-type "GPL-3.0" \
+  --linux-shortcut
+
 desktopApp/packaging/appimage.sh \
-  desktopApp/build/compose/binaries/main/app/BitChord \
+  "$APP_IMAGE" \
   "dist/BitChord-$VERSION-linux-x86_64.AppImage" \
   "$PWD/$APPIMAGETOOL" \
   "$PWD/$RUNTIME"

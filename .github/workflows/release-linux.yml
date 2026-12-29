@@ -78,6 +78,15 @@ jobs:
           echo "stable=$STABLE" >> "$GITHUB_OUTPUT"
           echo "last=$LAST" >> "$GITHUB_OUTPUT"
 
+      # JDK 27 only for its jpackage launcher (JDK-8380085: the JDK 21
+      # launcher segfaults on small pipes). Installed first so the JDK 21
+      # setup below remains the default JAVA_HOME for the build itself.
+      - uses: actions/setup-java@v5
+        id: jdk27
+        with:
+          distribution: temurin
+          java-version: "27"
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -109,6 +118,7 @@ jobs:
           VERSION: ${{ steps.v.outputs.value }}
           RUN: ${{ github.run_number }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          BITCHORD_JPACKAGE_HOME: ${{ steps.jdk27.outputs.path }}
         run: |
           set -euo pipefail
           export PACKAGE_BUILD=$(( 1000 + RUN ))
