@@ -900,7 +900,7 @@ private fun DesktopMiniPlayerTools(
             }
 
             val volumeAction = if (muted) "Unmute" else "Mute"
-            TooltipBox(TooltipDefaults.rememberPlainTooltipPositionProvider(),
+            TooltipBox(TooltipDefaults.rememberTooltipPositionProvider(androidx.compose.material3.TooltipAnchorPosition.Above),
                 tooltip = { PlainTooltip { Text(volumeAction) } },
                 state = rememberTooltipState(), focusable = false) {
                 DesktopToolbarButton(

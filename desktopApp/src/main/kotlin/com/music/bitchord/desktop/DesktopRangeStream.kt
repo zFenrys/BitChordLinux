@@ -309,7 +309,7 @@ internal class DesktopRangeStream(
 
         /** Cancels oversized/ignored range responses before they can allocate a whole track. */
         private fun readBoundedBytes(response: Response, limit: Int, received: AtomicLong, onOversize: () -> Unit): ByteArray {
-            val stream = response.body?.byteStream() ?: return ByteArray(0)
+            val stream = response.body.byteStream()
             val buffer = ByteArrayOutputStream()
             val chunk = ByteArray(16 * 1024)
             stream.use { input ->

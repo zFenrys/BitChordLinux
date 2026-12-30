@@ -75,7 +75,7 @@ internal object DesktopManifestDownload {
                 .build()
             manifestClient.newCall(request).execute().use { response ->
                 check(response.code in 200..299) { "Segment failed (HTTP ${response.code})" }
-                return response.body?.bytes() ?: error("Segment failed: empty response")
+                return response.body.bytes()
             }
         }
 

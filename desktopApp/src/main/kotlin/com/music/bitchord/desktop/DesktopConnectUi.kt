@@ -40,8 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +57,7 @@ import kotlinx.coroutines.launch
  * Connect settings page. The clean official Connect page is primary;
  * Cross Control remains available below as a collapsed legacy section.
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
     val enabled by DesktopConnectHost.enabled.collectAsState()
@@ -66,8 +67,13 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
     val diagResult by CrossControlDiagnosticsManager.result.collectAsState()
     val diagBusy by CrossControlDiagnosticsManager.busy.collectAsState()
     val repairMessage by CrossControlDiagnosticsManager.repairMessage.collectAsState()
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     val coroutineScope = rememberCoroutineScope()
+    fun copyText(text: String) {
+        coroutineScope.launch {
+            clipboard.setClipEntry(ClipEntry(java.awt.datatransfer.StringSelection(text)))
+        }
+    }
     val scrollState = rememberScrollState()
     var nameDraft by remember(state.deviceName) { mutableStateOf(state.deviceName) }
     var pinDraft by remember(state.pin) { mutableStateOf(state.pin) }
@@ -439,7 +445,7 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
                                         )
                                         TextButton(
                                             onClick = {
-                                                clipboard.setText(AnnotatedString(endpoint))
+                                                copyText(endpoint)
                                                 copiedNotice = "Copied $endpoint"
                                             },
                                         ) {
@@ -452,7 +458,7 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
                             state.pairLink?.let { link ->
                                 Button(
                                     onClick = {
-                                        clipboard.setText(AnnotatedString(link))
+                                        copyText(link)
                                         copiedNotice = "Copied pairing link"
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = DesktopAccent),
@@ -672,7 +678,7 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
                 dismissedFwOutcome != fw.outcome &&
                 state.connectedClients.isEmpty() &&
                 !phoneConnect.connected
-            if (showFirewallWarning && fw != null) {
+            if (showFirewallWarning) {
                 val isConfirmed = fw.outcome == FirewallOutcome.BLOCKED
                 Column(
                     Modifier
@@ -802,7 +808,7 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
                     TextButton(
                         onClick = {
                             val export = CrossControlDiagnosticsManager.formatDiagnosticExport()
-                            clipboard.setText(AnnotatedString(export))
+                            copyText(export)
                             copiedNotice = "Copied network diagnostics"
                         },
                     ) {
@@ -824,7 +830,7 @@ internal fun DesktopConnectDialog(onDismiss: () -> Unit) {
                         Text("The listener uses TCP ${diag.listeningPort}. Use this port when pairing manually. Another app may be using the preferred port.", color = DesktopSecondary)
                     }
                     diag?.firewall?.manualInstructions?.let { instructions ->
-                        TextButton(onClick = { clipboard.setText(AnnotatedString(instructions)) }) { Text("Copy firewall instructions") }
+                        TextButton(onClick = { copyText(instructions) }) { Text("Copy firewall instructions") }
                     }
                     if (diag == null) {
                         Text("Inspecting network and firewall…", style = MaterialTheme.typography.bodySmall, color = DesktopSecondary)

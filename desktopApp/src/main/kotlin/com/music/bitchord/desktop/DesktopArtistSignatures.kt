@@ -242,7 +242,7 @@ internal object DesktopArtistSignatures {
                 DesktopTrackLog.log("Artist signature: $stage answered ${response.code} for $url")
                 return null
             }
-            response.body?.bytes()
+            response.body.bytes()
         }
     }.getOrElse {
         DesktopTrackLog.log("Artist signature: $stage failed (${it.javaClass.simpleName}: ${it.message})")

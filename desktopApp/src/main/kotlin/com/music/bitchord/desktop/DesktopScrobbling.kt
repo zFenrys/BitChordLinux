@@ -37,6 +37,8 @@ import kotlinx.coroutines.CancellationException
 import java.security.MessageDigest
 import kotlin.math.min
 
+private val scrobbleJson = Json { ignoreUnknownKeys = true }
+
 /**
  * Scrobbling to Last.fm, ListenBrainz, and a custom ListenBrainz-compatible server.
  *
@@ -126,7 +128,7 @@ object DesktopScrobbling {
             "username" to username,
         )
         val body = postLastFm(values)
-        val session = Json { ignoreUnknownKeys = true }
+        val session = scrobbleJson
             .parseToJsonElement(body).jsonObject["session"]?.jsonObject
             ?: error("Last.fm did not return a session")
         val name = session["name"]?.jsonPrimitive?.contentOrNull ?: username
@@ -417,7 +419,7 @@ object DesktopScrobbling {
             // Last.fm answers a wrong password with a 403 and a message worth
             // showing, so the body is what the login dialog reports.
             runCatching {
-                Json { ignoreUnknownKeys = true }
+                scrobbleJson
                     .parseToJsonElement(body).jsonObject["message"]?.jsonPrimitive?.contentOrNull
             }.getOrNull() ?: "Last.fm returned HTTP ${response.status.value}"
         }

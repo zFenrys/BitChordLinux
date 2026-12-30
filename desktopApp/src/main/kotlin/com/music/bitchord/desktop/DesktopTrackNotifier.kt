@@ -92,7 +92,7 @@ internal object DesktopTrackNotifier {
         val url = song.thumbnailUrl?.takeIf { it.startsWith("https://") } ?: return@runCatching null
         val target = File(coverDir, song.videoId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".png")
         if (target.isFile && target.length() > 0) return@runCatching target.absolutePath
-        val connection = URL(url).openConnection().apply { connectTimeout = 4000; readTimeout = 4000 }
+        val connection = java.net.URI(url).toURL().openConnection().apply { connectTimeout = 4000; readTimeout = 4000 }
         val image = connection.getInputStream().use { ImageIO.read(it) } ?: return@runCatching null
         ImageIO.write(image, "png", target)
         coverDir.listFiles()?.sortedBy { it.lastModified() }?.dropLast(40)?.forEach { it.delete() }

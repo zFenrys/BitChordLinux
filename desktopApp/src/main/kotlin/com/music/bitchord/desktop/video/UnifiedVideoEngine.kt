@@ -235,6 +235,7 @@ internal class MotionVideoSessions(
         override fun close() = release()
     }
 
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     @Synchronized
     fun attach(source: MotionVideoSource, running: Boolean): Lease {
         if (closed) return Lease(MutableStateFlow(null), MutableStateFlow(null), {}, {}, {})

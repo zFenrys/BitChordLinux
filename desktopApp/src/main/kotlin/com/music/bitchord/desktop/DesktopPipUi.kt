@@ -1527,7 +1527,7 @@ private fun PipGlassCircleButton(
     val knockoutColor = if (isDark) Color.White.copy(alpha = 0.92f) else Color(0xFF14161A).copy(alpha = 0.88f)
     val iconBaseColor = if (isDark) Color.White else Color(0xFF14161A)
     TooltipBox(
-        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(androidx.compose.material3.TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { Text(label) } },
         state = rememberTooltipState(),
         focusable = false,
@@ -1595,7 +1595,7 @@ private fun PipPillIconButton(
     val knockoutColor = if (isDark) Color.White.copy(alpha = 0.92f) else Color(0xFF14161A).copy(alpha = 0.88f)
     val iconBaseColor = if (isDark) Color.White else Color(0xFF14161A)
     TooltipBox(
-        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(androidx.compose.material3.TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { Text(label) } },
         state = rememberTooltipState(),
         focusable = false,
@@ -1669,7 +1669,7 @@ private fun PipSoftActionCircle(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     TooltipBox(
-        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(androidx.compose.material3.TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { Text(label) } },
         state = rememberTooltipState(),
         focusable = false,
@@ -1733,7 +1733,7 @@ internal fun DesktopPipLauncher(
     inPill: Boolean = false,
 ) {
     TooltipBox(
-        TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        TooltipDefaults.rememberTooltipPositionProvider(androidx.compose.material3.TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { Text("Picture in picture") } },
         state = rememberTooltipState(),
         focusable = false,

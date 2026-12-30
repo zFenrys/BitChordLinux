@@ -216,7 +216,7 @@ object DesktopDownloadManager {
                     if (it.code == HTTP_OK && position > 0L) {
                         error("Server ignored Range header (HTTP 200)")
                     }
-                    val body = it.body ?: error("Download failed: empty response")
+                    val body = it.body
                     val sink = output ?: openPart(temporary, append = position > 0L).also { opened -> output = opened }
                     val source = body.byteStream()
                     var readForChunk = 0L
@@ -271,7 +271,7 @@ object DesktopDownloadManager {
                     ?.takeIf { it > 0L }
                     ?.let { it + offset }
             if (!append && existing > 0L) Files.deleteIfExists(temporary)
-            val body = response.body ?: error("Download failed: empty response")
+            val body = response.body
             var downloaded = offset
             openPart(temporary, append = append).use { output ->
                 body.byteStream().use { input ->

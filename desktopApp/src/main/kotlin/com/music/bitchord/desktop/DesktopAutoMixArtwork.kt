@@ -20,7 +20,7 @@ import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.skiaCanvas
 import androidx.compose.ui.layout.ContentScale
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
@@ -230,7 +230,7 @@ internal class DesktopOrganicDissolve private constructor(
             shader = next
             lastProgress = progress
         }
-        drawIntoCanvas { it.nativeCanvas.drawRect(bounds, paint) }
+        drawIntoCanvas { it.skiaCanvas.drawRect(bounds, paint) }
     }
 
     private fun resize(newWidth: Float, newHeight: Float) {

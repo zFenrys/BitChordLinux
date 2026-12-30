@@ -154,7 +154,7 @@ internal object DesktopWebDavRepository {
                 .build()
             val xml = Http.transportClient.newCall(req).execute().use { resp ->
                 check(resp.code in 200..299 || resp.code == 207) { "WebDAV listing failed: HTTP ${resp.code}" }
-                DesktopSourceSecurity.readBounded(resp.body?.byteStream() ?: return@use ByteArray(0))
+                DesktopSourceSecurity.readBounded(resp.body.byteStream())
             }
             if (xml.isEmpty()) return@runCatching emptyList()
             val factory = DocumentBuilderFactory.newInstance().apply {

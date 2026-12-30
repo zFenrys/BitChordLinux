@@ -1366,7 +1366,7 @@ internal fun BitChordDesktopApp(
                 val playable = match.copy(thumbnailUrl = match.thumbnailUrl ?: spotify.imageUrl)
                 val updatedQueue = songs.toMutableList().also { it[startIndex] = playable }
                 val current = openedCollection
-                if (current != null && current.browseId == playlistIdAtTap && playlistIdAtTap?.startsWith(SPOTIFY_PAGE_PREFIX) == true) {
+                if (current != null && current.browseId == playlistIdAtTap && playlistIdAtTap.startsWith(SPOTIFY_PAGE_PREFIX)) {
                     val currentRows = current.songs.toMutableList()
                     val currentIndex = currentRows.indexOfFirst { it.videoId == selected.videoId ||
                         it.videoId == SPOTIFY_PENDING_PREFIX + spotify.id ||
@@ -1803,7 +1803,7 @@ internal fun BitChordDesktopApp(
         scope.launch {
             var listing = collection
             while (listing.continuation != null) {
-                val token = listing.continuation ?: break
+                val token = listing.continuation
                 val (songs, next) = DesktopSearchClient
                     .moreCollectionSongs(token, listing.songs.firstOrNull()?.artist)
                     .fold(
@@ -3372,7 +3372,6 @@ internal fun BitChordDesktopApp(
                 val song = when (result) {
                     is SearchResult.Track -> result.song
                     is SearchResult.TopTrack -> result.song
-                    else -> return
                 }
                 if (partyTrackChangeBlocked()) {
                     quickSearchState.playbackError("Only the party host can change playback")
@@ -7795,13 +7794,28 @@ internal fun DesktopTopBar(
         val fullControls = DesktopTopBarWidthPolicy.showFullControls(availableWidthDp)
         val showCompactSkip = DesktopTopBarWidthPolicy.showCompactSkipControls(availableWidthDp)
         val showCompactPanels = DesktopTopBarWidthPolicy.showCompactSidePanels(availableWidthDp)
+        // Fork: the bar adapts to the page behind it (album/playlist wash)
+        // instead of sitting on it as a fixed grey strip: a translucent
+        // black veil in dark mode, white in light mode, with the track card
+        // lifted by the opposite veil so it stays in relief.
+        val pageBackdrop = LocalDesktopArtistAccentColor.current ?: DesktopBackground
+        val playerBarVeil = androidx.compose.ui.graphics.lerp(
+            pageBackdrop,
+            if (DesktopTheme.isLight) Color.White else Color.Black,
+            if (DesktopTheme.isLight) 0.55f else 0.20f,
+        )
+        val playerCardVeil = androidx.compose.ui.graphics.lerp(
+            playerBarVeil,
+            if (DesktopTheme.isLight) Color.Black else Color.White,
+            if (DesktopTheme.isLight) 0.06f else 0.08f,
+        )
         Box(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             Row(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(DesktopTheme.palette.playerBarSurface)
+                    .background(playerBarVeil)
                     .padding(start = 14.dp + captionInsetStart, end = 12.dp + captionInsetEnd),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -7884,7 +7898,7 @@ internal fun DesktopTopBar(
                                 .border(1.dp, DesktopForeground.copy(alpha = 0.06f), RoundedCornerShape(4.dp))
                                 .clip(RoundedCornerShape(4.dp))
                                 .clickable(onClick = onOpenNowPlaying),
-                            color = DesktopTheme.palette.topPlayerSurface,
+                            color = playerCardVeil,
                             tonalElevation = 0.dp,
                         ) {
                             Box(Modifier.fillMaxSize()) {
@@ -7999,7 +8013,7 @@ internal fun DesktopTopBar(
                             .border(1.dp, DesktopForeground.copy(alpha = 0.06f), RoundedCornerShape(4.dp))
                             .clip(RoundedCornerShape(4.dp))
                             .clickable(onClick = onOpenNowPlaying),
-                        color = DesktopTheme.palette.topPlayerSurface,
+                        color = playerCardVeil,
                         tonalElevation = 0.dp,
                     ) {
                         if (song == null) {
@@ -9060,7 +9074,7 @@ private fun DesktopSidebarItem(
     val textColor = if (selected) DesktopForeground else DesktopForeground.copy(alpha = 0.90f)
     if (collapsed) {
         TooltipBox(
-            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(androidx.compose.material3.TooltipAnchorPosition.Above),
             tooltip = { PlainTooltip { Text(label) } },
             state = rememberTooltipState(),
         ) {
@@ -10826,7 +10840,7 @@ private fun DesktopArtistHighlights(
         val sideBySide = maxWidth >= 920.dp && latest != null && songs.isNotEmpty()
         if (sideBySide) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
-                latest?.let { release ->
+                latest.let { release ->
                     DesktopArtistLatestRelease(
                         release = release,
                         onClick = { onReleaseClick(release) },
@@ -11820,14 +11834,14 @@ private fun DesktopCollectionPage(
     var albumInfoOpen by remember(collection.browseId) { mutableStateOf(false) }
     var reorderOpen by remember(collection.browseId) { mutableStateOf(false) }
     val canReorderPlaylist = isPlaylist && onPlaylistReordered != null &&
-        collection.playlistId != null && songs.size > 1 && songs.all { !it.setVideoId.isNullOrBlank() }
+        songs.size > 1 && songs.all { !it.setVideoId.isNullOrBlank() }
     if (reorderOpen && canReorderPlaylist) {
         DesktopPlaylistReorderDialog(
-            playlistId = collection.playlistId!!,
+            playlistId = collection.playlistId,
             playlistTitle = collection.title,
             songs = songs,
             onSaved = { reordered ->
-                onPlaylistReordered?.invoke(reordered)
+                onPlaylistReordered.invoke(reordered)
                 reorderOpen = false
             },
             onDismiss = { reorderOpen = false },
@@ -12533,7 +12547,7 @@ private fun DesktopCollectionPage(
                     }
                 }
                 val suggestPlaylistId = collection.playlistId
-                if (isPlaylist && onAddSuggestion != null && suggestPlaylistId != null && songs.isNotEmpty()) {
+                if (isPlaylist && onAddSuggestion != null && songs.isNotEmpty()) {
                     item(key = "collection-suggestions") {
                         DesktopPlaylistSuggestionsSection(
                             playlistId = suggestPlaylistId,
@@ -13160,7 +13174,7 @@ internal fun DesktopCompactCollectionTrackRow(
             }
         },
         timeContent = {
-            if (!highlight || menu == null) {
+            if (!highlight) {
                 Text(
                     song.durationText ?: "—",
                     color = rowSecondary,
@@ -13168,7 +13182,7 @@ internal fun DesktopCompactCollectionTrackRow(
                     maxLines = 1,
                 )
             }
-            menu?.invoke(if (highlight) rowForeground else Color.Transparent)
+            menu.invoke(if (highlight) rowForeground else Color.Transparent)
         },
     )
     if (showDivider) {

@@ -174,7 +174,7 @@ internal object DesktopArtworkCache {
                             return
                         }
                         try {
-                            val bytes = res.body?.bytes()
+                            val bytes = res.body.bytes()
                             if (cont.isActive) cont.resume(bytes)
                         } catch (e: IOException) {
                             if (cont.isActive) cont.resumeWithException(e)

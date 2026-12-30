@@ -477,9 +477,9 @@ internal object PhoneConnectController {
                 (live.identityFingerprint.isBlank() || ConnectCrypto.constantTimeEquals(live.identityFingerprint, base.identityFingerprint))
             Quad(
                 base,
-                if (useLive) live!!.host else base.host,
-                if (useLive) live!!.port else base.port,
-                if (useLive) live!!.deviceName.ifBlank { base.name } else base.name,
+                if (useLive) live.host else base.host,
+                if (useLive) live.port else base.port,
+                if (useLive) live.deviceName.ifBlank { base.name } else base.name,
             )
         }
         if (saved.requiresRepair) {

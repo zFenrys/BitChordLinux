@@ -22,6 +22,7 @@ import kotlinx.serialization.json.put
 import org.graalvm.polyglot.Context
 import org.graalvm.polyglot.Engine
 import org.graalvm.polyglot.HostAccess
+import org.graalvm.polyglot.io.IOAccess
 import org.graalvm.polyglot.proxy.ProxyExecutable
 import java.net.URI
 import java.net.http.HttpClient
@@ -151,7 +152,7 @@ private class DesktopModuleEngine(
         .engine(engine)
         .allowHostAccess(HostAccess.NONE)
         .allowHostClassLookup { false }
-        .allowIO(false)
+        .allowIO(IOAccess.NONE)
         .allowNativeAccess(false)
         .allowCreateThread(false)
         .build()

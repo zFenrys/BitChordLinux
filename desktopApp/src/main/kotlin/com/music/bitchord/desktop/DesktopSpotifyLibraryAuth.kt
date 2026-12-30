@@ -531,7 +531,7 @@ internal object DesktopSpotifyLibraryAuth {
             .build()
         val body = runCatching {
             Http.client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) response.body?.string() else null
+                if (response.isSuccessful) response.body.string() else null
             }
         }.getOrNull() ?: return null
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
@@ -553,14 +553,14 @@ internal object DesktopSpotifyLibraryAuth {
             .build()
         val response = runCatching {
             Http.client.newCall(request).execute().use { result ->
-                val html = result.body?.string()
+                val html = result.body.string()
                 val spT = result.headers("Set-Cookie").firstNotNullOfOrNull { header ->
                     Regex("""sp_t=([^;]+)""").find(header)?.groupValues?.get(1)
                 }
                 html to spT
             }
         }.getOrNull() ?: return null
-        val html = response.first ?: return null
+        val html = response.first
         val configB64 = Regex("""<script id="appServerConfig" type="text/plain">([^<]+)</script>""")
             .find(html)?.groupValues?.get(1) ?: return null
         val clientVersion = runCatching {

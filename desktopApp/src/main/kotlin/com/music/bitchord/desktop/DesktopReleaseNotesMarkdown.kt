@@ -7,7 +7,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -17,6 +16,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -209,7 +210,7 @@ private fun ReleaseMarkdownBlock(node: Node) {
         }
         is BulletList, is OrderedList -> {
             val numbered = node is OrderedList
-            val start = (node as? OrderedList)?.startNumber ?: 1
+            val start = (node as? OrderedList)?.getMarkerStartNumber() ?: 1
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 node.children().filterIsInstance<ListItem>().forEachIndexed { index, item ->
                     Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -275,14 +276,10 @@ private fun ReleaseMarkdownInline(node: Node, style: TextStyle) {
     val spans = remember(node, accent, foreground) {
         buildAnnotatedString { appendMarkdown(node, accent) }
     }
-    ClickableText(
+    Text(
         text = spans,
         style = style.copy(color = foreground),
-        modifier = Modifier.handCursor(spans.getStringAnnotations("release-link", 0, spans.length).isNotEmpty()),
-        onClick = { offset ->
-            spans.getStringAnnotations(tag = "release-link", start = offset, end = offset)
-                .firstOrNull()?.item?.let(DesktopExternalLinks::open)
-        },
+        modifier = Modifier.handCursor(spans.getLinkAnnotations(0, spans.length).isNotEmpty()),
     )
 }
 
@@ -304,10 +301,16 @@ private fun AnnotatedString.Builder.appendMarkdown(node: Node, accent: Color) {
         is MarkdownLinkNode -> {
             val url = DesktopReleaseNotesMarkdown.safeLinkUrl(node.destination)
             if (url != null) {
-                pushStringAnnotation(tag = "release-link", annotation = url)
-                withStyle(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)) {
-                    node.children().forEach { appendMarkdown(it, accent) }
-                }
+                pushLink(
+                    LinkAnnotation.Clickable(
+                        tag = url,
+                        styles = TextLinkStyles(
+                            style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline),
+                        ),
+                        linkInteractionListener = { DesktopExternalLinks.open(url) },
+                    ),
+                )
+                node.children().forEach { appendMarkdown(it, accent) }
                 pop()
             } else node.children().forEach { appendMarkdown(it, accent) }
         }

@@ -4,7 +4,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.skiaCanvas
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import kotlin.math.roundToInt
@@ -31,7 +31,7 @@ internal class VideoFrame(val width: Int, val height: Int, image: Image) : Paint
 
     fun DrawScope.drawFrame(destination: Rect): Boolean {
         var submitted = false
-        drawIntoCanvas { submitted = drawTo(it.nativeCanvas, destination) }
+        drawIntoCanvas { submitted = drawTo(it.skiaCanvas, destination) }
         return submitted
     }
 
